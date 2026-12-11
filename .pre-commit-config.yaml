@@ -34,6 +34,12 @@ repos:
     hooks:
       - id: actionlint
 
+  - repo: https://github.com/golangci/golangci-lint
+    rev: v2.16.0
+    hooks:
+      - id: golangci-lint-config-verify
+      - id: golangci-lint-full
+
   - repo: local
     hooks:
       - id: prettier

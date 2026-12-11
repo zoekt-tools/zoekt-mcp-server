@@ -62,14 +62,21 @@ jobs:
         with:
           python-version: "3.14"
 
+      - uses: actions/setup-go@v6.5.0
+        id: setup-go
+        with:
+          go-version-file: go.mod
+          cache: false
+
       - uses: actions/cache@v6.1.0
         with:
           path: ~/.cache/pre-commit
           key: >-
-            ${{ format('pre-commit-{0}-{1}-{2}-{3}',
+            ${{ format('pre-commit-{0}-{1}-{2}-{3}-{4}',
               runner.os,
               runner.arch,
               steps.setup-python.outputs.python-version,
+              steps.setup-go.outputs.go-version,
               hashFiles('.pre-commit-config.yaml')) }}
 
       - name: Install pre-commit
