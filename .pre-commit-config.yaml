@@ -36,6 +36,20 @@ repos:
 
   - repo: local
     hooks:
+      - id: prettier
+        name: prettier
+        entry: prettier
+        language: node
+        args:
+          - --write
+          - --prose-wrap=never
+        types:
+          - markdown
+        additional_dependencies:
+          - prettier@3.10.2
+
+  - repo: local
+    hooks:
       - id: commitlint
         name: commitlint
         entry: commitlint --edit
