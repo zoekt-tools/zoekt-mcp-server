@@ -64,7 +64,7 @@ jobs:
         with:
           python-version: "3.14"
 
-      - uses: actions/setup-go@v6.5.0
+      - uses: actions/setup-go@v7.1.0
         id: setup-go
         with:
           go-version-file: go.mod
@@ -96,7 +96,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-go@v6.5.0
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
 
