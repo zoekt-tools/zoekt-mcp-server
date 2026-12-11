@@ -1,0 +1,9 @@
+extends:
+  - "@commitlint/config-conventional"
+
+defaultIgnores: false
+
+rules:
+  body-empty: [2, always]
+  footer-leading-blank: [2, always]
+  scope-case: [2, always, kebab-case]
