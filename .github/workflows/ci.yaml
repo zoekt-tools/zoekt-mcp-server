@@ -84,3 +84,25 @@ jobs:
 
       - name: Run pre-commit hooks
         run: pre-commit run --all-files
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v6.5.0
+        with:
+          go-version-file: go.mod
+
+      - name: Verify dependencies
+        run: go mod verify
+
+      - name: Test
+        run: go test -race -shuffle=on ./...
+
+      - name: Build
+        run: go build ./...
