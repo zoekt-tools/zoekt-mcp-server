@@ -1,0 +1,35 @@
+name: Release
+
+on:
+  release:
+    types:
+      - published
+
+permissions: {}
+
+jobs:
+  publish-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: ko-build/setup-ko@v0.10
+        with:
+          version: v0.19.1
+
+      - name: Build and push container image
+        run: >-
+          ko build --bare --platform=linux/amd64,linux/arm64
+          --tags="$GITHUB_REF_NAME" --sbom=none ./cmd/zoekt-mcp-server
