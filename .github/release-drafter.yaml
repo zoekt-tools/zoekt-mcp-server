@@ -1,0 +1,16 @@
+name-template: v$RESOLVED_VERSION
+tag-template: v$RESOLVED_VERSION
+categories:
+  - type: version-resolver
+    semver-increment: minor
+    when:
+      - conventional:
+          breaking: true
+      - conventional:
+          type: feat
+  - type: version-resolver
+    semver-increment: patch
+template: |-
+  ## Changes
+
+  $CHANGES
