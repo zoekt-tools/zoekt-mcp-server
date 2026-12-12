@@ -99,3 +99,22 @@ jobs:
 
       - name: Build container image
         run: ko build --push=false --platform=linux/amd64 ./cmd/zoekt-mcp-server
+
+  update-release-draft:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs:
+      - pre-commit
+      - test
+      - build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: read
+
+    steps:
+      - uses: release-drafter/release-drafter@v7.11.0
+        with:
+          config-name: release-drafter.yaml
+          commitish: ${{ github.sha }}
+          publish: false
