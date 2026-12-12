@@ -108,3 +108,6 @@ jobs:
 
       - name: Build
         run: go build ./...
+
+      - name: Run govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
