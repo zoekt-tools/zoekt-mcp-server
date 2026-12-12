@@ -98,7 +98,7 @@ jobs:
           KO_DOCKER_REPO: ghcr.io/zoekt-tools/zoekt-mcp-server
 
       - name: Build container image
-        run: ko build --push=false --platform=linux/amd64 ./cmd/zoekt-mcp-server
+        run: ko build --push=false --platform=linux/amd64,linux/arm64 ./cmd/zoekt-mcp-server
 
   update-release-draft:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
