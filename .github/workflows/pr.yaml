@@ -18,8 +18,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  lint:
-    name: Lint PR title
+  lint-title:
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
