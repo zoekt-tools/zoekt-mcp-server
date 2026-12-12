@@ -72,8 +72,30 @@ jobs:
       - name: Test
         run: go test -race -shuffle=on ./...
 
+      - name: Run govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+
       - name: Build
         run: go build ./...
 
-      - name: Run govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+      - uses: ko-build/setup-ko@v0.10
+        with:
+          version: v0.19.1
+        env:
+          KO_DOCKER_REPO: ghcr.io/zoekt-tools/zoekt-mcp-server
+
+      - name: Build container image
+        run: ko build --push=false --platform=linux/amd64 ./cmd/zoekt-mcp-server
