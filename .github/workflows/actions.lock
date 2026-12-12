@@ -8,6 +8,7 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-go@v7.1.0'
         - 'actions/setup-python@v7.1.0'
+        - 'ko-build/setup-ko@v0.10'
     '.github/workflows/pr.yaml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-python@v7.1.0'
@@ -32,3 +33,8 @@ dependencies:
         commit: 'sha1-6d4fd22b20465ccc0f7354476588e8df7c9ca0e0'
         owner_id: 44036562
         repo_id: 192625525
+    'ko-build/setup-ko@v0.10':
+        ref: 'v0.10'
+        commit: 'sha1-61b4d1d396f5b2e7d6bb6fefdce3dc38d1a13445'
+        owner_id: 111438175
+        repo_id: 362126375
