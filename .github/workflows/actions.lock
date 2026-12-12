@@ -8,6 +8,9 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-go@v7.1.0'
         - 'actions/setup-python@v7.1.0'
+    '.github/workflows/pr.yaml':
+        - 'actions/checkout@v7.0.1'
+        - 'actions/setup-python@v7.1.0'
 dependencies:
     'actions/cache@v6.1.0':
         ref: 'v6.1.0'
