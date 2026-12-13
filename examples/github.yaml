@@ -1,0 +1,28 @@
+# Apply GitHub repository permissions to Google-authenticated callers.
+# Each caller can read indexed repositories that their GitHub account can access.
+# Install the GitHub App in both configured organizations.
+#
+#   zoekt-mcp-server serve -config /etc/zoekt-mcp-server/config.yaml
+version: 1
+zoekt:
+  address: zoekt-webserver:6070
+listen:
+  http:
+    address: :8080
+    publicURL: https://zoekt-mcp.example.com
+authentication:
+  google:
+    clientID: 1234567890-abcdefghijklmnop.apps.googleusercontent.com
+    allowedDomains: [example.com]
+authorization:
+  repositories:
+    github:
+      orgs: [example-org, example-private]
+      app:
+        id: 12345
+        privateKey: {file: /secrets/github-app.pem}
+      refresh: 15m
+      maxStale: 1h
+      identityTTL: 10m
+      identity:
+        file: {path: /etc/zoekt-mcp-server/github-users.yaml}

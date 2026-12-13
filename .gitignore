@@ -36,3 +36,5 @@ go.work.sum
 # Build artifacts
 /zoekt-mcp-server
 /zoekt-mcp-server.exe
+/bin/
+/.e2e.*/

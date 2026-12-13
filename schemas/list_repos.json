@@ -1,0 +1,27 @@
+{
+  "annotations": {
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true
+  },
+  "description": "List the repositories you can search whose names contain query, ignoring case, with each one's indexed commit, the name of its default branch when the index recorded it, file count, index time, and whether keyword_search with type:symbol has symbol data for it.\nquery is plain text, not a pattern. An empty query lists every repository.",
+  "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "limit": {
+        "description": "Repositories to show. Default 50. The server caps it.",
+        "type": "integer"
+      },
+      "query": {
+        "description": "Text that the repository name contains, such as org/api. Empty for every repository.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "query"
+    ],
+    "type": "object"
+  },
+  "name": "list_repos",
+  "title": "List repositories"
+}

@@ -1,0 +1,35 @@
+{
+  "annotations": {
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true
+  },
+  "description": "List the directories and files directly inside one directory of a repository's indexed HEAD. Directories come first, each ending in /, then files, and each group is sorted. Paths start at the repository root.\nSet recursive to list every file under the directory instead.\nThe result says how many entries there are and what it left out.",
+  "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "path": {
+        "description": "Directory to list, such as internal/config. Omit for the repository root.",
+        "type": "string"
+      },
+      "recursive": {
+        "description": "List every file under path, at any depth, instead of its direct children.",
+        "type": "boolean"
+      },
+      "repo": {
+        "description": "Repository name exactly as list_repos or keyword_search shows it, such as github.com/org/name.",
+        "type": "string"
+      },
+      "revision": {
+        "description": "HEAD, the default branch or the indexed commit, as list_repos shows them. The index holds no other revision. Omit for HEAD.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "repo"
+    ],
+    "type": "object"
+  },
+  "name": "list_files",
+  "title": "List files"
+}

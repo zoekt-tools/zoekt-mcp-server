@@ -1,0 +1,23 @@
+{
+  "annotations": {
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true
+  },
+  "description": "Search the indexed HEAD of every repository you can read for exact text, and show the matching lines of each file with one line of context.\nA word matches as literal text and ignores case. Every word must match in the same file. Put OR between words to match either, AND and parentheses to group, and NOT or - before a word to exclude it. A \"quoted phrase\" matches as written; inside it, write \\\" for a quote and \\\\ for a backslash. /pattern/ is an RE2 regular expression.\nFilters: repo:PATTERN and file:PATTERN are RE2 regular expressions over repository names and paths, and ignore case. lang:NAME keeps one language. Put - before repo:, file: or lang: to exclude. case:yes makes words and patterns match case. count:N shows up to N matching lines with no context. type:symbol matches the words against symbol definitions from ctags and shows each one's kind, such as [func]. rev:HEAD, rev:BRANCH or rev:COMMIT needs a repo: filter and must name the indexed HEAD, its default branch or its commit, because the index holds no other revision.\nQuote a word that has a colon or starts with -, as in \"localhost:8080\".\nThe result says how many files and matches there were and what it left out.",
+  "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "query": {
+        "description": "Words and filters, such as repo:^github\\.com/org/api$ file:\\.go$ NewServer",
+        "type": "string"
+      }
+    },
+    "required": [
+      "query"
+    ],
+    "type": "object"
+  },
+  "name": "keyword_search",
+  "title": "Keyword search"
+}

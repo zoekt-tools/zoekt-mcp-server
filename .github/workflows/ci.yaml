@@ -75,6 +75,11 @@ jobs:
       - name: Run govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
+      - name: Test end to end
+        run: |
+          go build -o bin/ ./cmd/...
+          test/e2e/local.sh
+
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 10

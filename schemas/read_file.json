@@ -1,0 +1,40 @@
+{
+  "annotations": {
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true
+  },
+  "description": "Read a file from a repository's indexed HEAD. Each line starts with its number from 1, as in \"12: func main() {\".\nA long file comes in parts: the result says which lines it shows and the startLine of the next part.",
+  "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "endLine": {
+        "description": "Last line to show. Omit to show as many as the server allows.",
+        "type": "integer"
+      },
+      "path": {
+        "description": "File path in the repository, such as cmd/server/main.go.",
+        "type": "string"
+      },
+      "repo": {
+        "description": "Repository name exactly as list_repos or keyword_search shows it, such as github.com/org/name.",
+        "type": "string"
+      },
+      "revision": {
+        "description": "HEAD, the default branch or the indexed commit, as list_repos shows them. The index holds no other revision. Omit for HEAD.",
+        "type": "string"
+      },
+      "startLine": {
+        "description": "First line to show, from 1. Omit to start at the top.",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "repo",
+      "path"
+    ],
+    "type": "object"
+  },
+  "name": "read_file",
+  "title": "Read file"
+}

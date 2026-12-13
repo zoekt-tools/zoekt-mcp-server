@@ -1,0 +1,6 @@
+defaultBaseImage: gcr.io/distroless/static-debian12:nonroot
+builds:
+  - id: zoekt-mcp-server
+    main: ./cmd/zoekt-mcp-server
+    ldflags:
+      - -s -w -X github.com/zoekt-tools/zoekt-mcp-server/internal/cli.version={{ index .Env "VERSION" }}
