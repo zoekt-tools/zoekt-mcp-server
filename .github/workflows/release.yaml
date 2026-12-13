@@ -30,6 +30,8 @@ jobs:
           version: v0.19.1
 
       - name: Build and push container image
+        env:
+          VERSION: ${{ github.ref_name }}
         run: >-
           ko build --bare --platform=linux/amd64,linux/arm64
           --tags="$GITHUB_REF_NAME" --sbom=none ./cmd/zoekt-mcp-server

@@ -1,0 +1,21 @@
+# Serve HTTP behind a gateway that signs users in with Google.
+# The gateway must use clientID, request the email scope, and forward each user's bearer token.
+# Only accounts in allowedDomains can call the tools.
+#
+#   zoekt-mcp-server serve -config /etc/zoekt-mcp-server/config.yaml
+version: 1
+zoekt:
+  address: zoekt-webserver:6070
+listen:
+  http:
+    address: :8080
+    publicURL: https://zoekt-mcp.example.com
+authentication:
+  google:
+    clientID: 1234567890-abcdefghijklmnop.apps.googleusercontent.com
+    allowedDomains: [example.com]
+authorization:
+  repositories:
+    # Every caller that authentication admits may read every indexed
+    # repository.
+    none: {}

@@ -1,0 +1,6 @@
+# Map each caller's lowercase email address to a numeric GitHub user ID.
+# Use this file with examples/github.yaml.
+# Read the id field from https://api.github.com/users/LOGIN to find an account ID.
+# Account IDs remain stable when GitHub logins change.
+alice@example.com: 1234567
+bob@example.com: 7654321

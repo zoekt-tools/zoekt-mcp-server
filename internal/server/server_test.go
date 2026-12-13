@@ -1,0 +1,577 @@
+package server_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/sourcegraph/zoekt"
+	"github.com/sourcegraph/zoekt/query"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+
+	"github.com/zoekt-tools/zoekt-mcp-server/internal/authtest"
+	"github.com/zoekt-tools/zoekt-mcp-server/internal/config"
+	"github.com/zoekt-tools/zoekt-mcp-server/internal/fakezoekt"
+	"github.com/zoekt-tools/zoekt-mcp-server/internal/githubtest"
+	"github.com/zoekt-tools/zoekt-mcp-server/internal/server"
+	"github.com/zoekt-tools/zoekt-mcp-server/tools"
+)
+
+const (
+	clientID  = "1234567890-zoekt.apps.googleusercontent.com"
+	publicURL = "https://zoekt-mcp.example.com"
+	repo      = "github.com/example/backend"
+)
+
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) lines(t *testing.T) []map[string]any {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []map[string]any
+	sc := bufio.NewScanner(bytes.NewReader(l.b.Bytes()))
+	for sc.Scan() {
+		var m map[string]any
+		if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
+			t.Fatalf("log line is not JSON: %q", sc.Text())
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+type fixture struct {
+	srv   *server.Server
+	audit *lockedBuffer
+	zoekt *fakezoekt.Server
+}
+
+func newServer(t *testing.T, yaml string) fixture {
+	t.Helper()
+	cfg, err := config.Parse([]byte(yaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := fixture{audit: &lockedBuffer{}, zoekt: &fakezoekt.Server{
+		OnList: func(query.Q) (*zoekt.RepoList, error) {
+			return &zoekt.RepoList{Repos: []*zoekt.RepoListEntry{{Repository: zoekt.Repository{Name: repo}}}}, nil
+		},
+	}}
+	logger := slog.New(slog.NewJSONHandler(t.Output(), nil))
+	f.srv, err = server.New(cfg, fakezoekt.Dial(t, f.zoekt), logger, slog.New(slog.NewJSONHandler(f.audit, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func serveHTTP(t *testing.T, h http.Handler) string {
+	t.Helper()
+	ts := httptest.NewServer(h)
+	t.Cleanup(ts.Close)
+	return ts.URL
+}
+
+func googleConfig(tokeninfoURL string) string {
+	return fmt.Sprintf(`
+version: 1
+zoekt: {address: "zoekt-webserver:6070"}
+listen:
+  http: {address: ":8080", publicURL: %q}
+authentication:
+  google:
+    clientID: %q
+    allowedDomains: [%s]
+    tokeninfoURL: %q
+authorization:
+  repositories: {none: {}}
+`, publicURL, clientID, authtest.AllowedDomain, tokeninfoURL)
+}
+
+func TestGoogleContract(t *testing.T) {
+	t.Parallel()
+	ti := authtest.ServeTokeninfo(t, clientID)
+	f := newServer(t, googleConfig(ti.URL))
+	authtest.CheckGoogle(t, serveHTTP(t, f.srv.Handler()), publicURL, ti)
+
+	audit := f.audit.lines(t)
+	if len(audit) != 3 {
+		t.Fatalf("got %d audit lines for 3 tool calls: %v", len(audit), audit)
+	}
+	for _, line := range audit {
+		if line["caller_email"] != authtest.ValidEmail || line["caller_subject"] != authtest.ValidSubject || line["outcome"] != "ok" {
+			t.Errorf("audit line %v, want an ok call by the verified caller", line)
+		}
+	}
+}
+
+func TestOIDC(t *testing.T) {
+	t.Parallel()
+	iss := authtest.ServeIssuer(t)
+	f := newServer(t, fmt.Sprintf(`
+version: 1
+zoekt: {address: "zoekt-webserver:6070"}
+listen:
+  http: {address: ":8080", publicURL: %q}
+authentication:
+  oidc: {issuer: %q, audience: zoekt-mcp, allowedDomains: [%s]}
+authorization:
+  repositories: {none: {}}
+`, publicURL, iss.URL, authtest.AllowedDomain))
+	base := serveHTTP(t, f.srv.Handler())
+
+	for alg, token := range iss.Forge(t, iss.Claims("zoekt-mcp")) {
+		if resp := authtest.Post(t, base+"/mcp", token); resp.Status != http.StatusUnauthorized {
+			t.Errorf("forged %s token: %d %q, want 401", alg, resp.Status, resp.Body)
+		}
+	}
+	other := iss.Claims("zoekt-mcp")
+	other["email"] = "mallory@other.example"
+	if resp := authtest.Post(t, base+"/mcp", iss.Sign(t, jwt.SigningMethodES256, other)); resp.Status != http.StatusForbidden {
+		t.Errorf("another domain: %d %q, want 403", resp.Status, resp.Body)
+	}
+
+	cs := authtest.Connect(t, base+"/mcp", iss.Sign(t, jwt.SigningMethodRS256, iss.Claims("zoekt-mcp")))
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: string(tools.ListRepos), Arguments: map[string]any{"query": ""}})
+	if err != nil || res.IsError {
+		t.Fatalf("list_repos: %v, %v", res, err)
+	}
+	if audit := f.audit.lines(t); len(audit) != 1 || audit[0]["caller_email"] != authtest.ValidEmail {
+		t.Errorf("audit = %v, want one call by %s", audit, authtest.ValidEmail)
+	}
+
+	resp, err := http.Get(base + "/.well-known/oauth-protected-resource") //nolint:noctx // A test request that the test's timeout bounds.
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var meta struct {
+		AuthorizationServers []string `json:"authorization_servers"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&meta); err != nil || len(meta.AuthorizationServers) != 1 || meta.AuthorizationServers[0] != iss.URL {
+		t.Errorf("metadata authorization_servers = %v, %v, want [%s]", meta.AuthorizationServers, err, iss.URL)
+	}
+}
+
+func TestNoneOnLoopbackHTTP(t *testing.T) {
+	t.Parallel()
+	f := newServer(t, `
+version: 1
+zoekt: {address: "127.0.0.1:6070"}
+listen:
+  http: {address: "127.0.0.1:8080"}
+authentication: {none: {}}
+`)
+	base := serveHTTP(t, f.srv.Handler())
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v0"}, nil).
+		Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: base + "/mcp"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	if res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: string(tools.ListRepos), Arguments: map[string]any{"query": ""}}); err != nil || res.IsError {
+		t.Fatalf("list_repos: %v, %v", res, err)
+	}
+	if audit := f.audit.lines(t); len(audit) != 1 || audit[0]["caller_subject"] != "local" {
+		t.Errorf("audit = %v, want one call by local", audit)
+	}
+	if resp := get(t, base+"/.well-known/oauth-protected-resource"); resp != http.StatusNotFound {
+		t.Errorf("metadata without authentication: %d, want 404", resp)
+	}
+	big := `{"jsonrpc":"2.0","id":1,"method":"ping","params":{"pad":"` + strings.Repeat("x", 2<<20) + `"}}`
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+"/mcp", strings.NewReader(big))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Errorf("a 2 MiB request: %d, want 413", resp.StatusCode)
+	}
+}
+
+func get(t *testing.T, url string) int {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode
+}
+
+func TestHealthAndReadiness(t *testing.T) {
+	t.Parallel()
+	ti := authtest.ServeTokeninfo(t, clientID)
+	up := serveHTTP(t, newServer(t, googleConfig(ti.URL)).srv.Handler())
+	if got := get(t, up+"/healthz"); got != http.StatusOK {
+		t.Errorf("/healthz = %d, want 200", got)
+	}
+	if got := get(t, up+"/readyz"); got != http.StatusOK {
+		t.Errorf("/readyz with Zoekt up = %d, want 200", got)
+	}
+
+	cfg, err := config.Parse([]byte(googleConfig(ti.URL)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := closed.Addr().String()
+	_ = closed.Close()
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	discard := slog.New(slog.DiscardHandler)
+	srv, err := server.New(cfg, conn, discard, discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	down := serveHTTP(t, srv.Handler())
+	if got := get(t, down+"/healthz"); got != http.StatusOK {
+		t.Errorf("/healthz with Zoekt down = %d, want 200", got)
+	}
+	if got := get(t, down+"/readyz"); got != http.StatusServiceUnavailable {
+		t.Errorf("/readyz with Zoekt down = %d, want 503", got)
+	}
+	if ti.Calls(authtest.Valid) != 0 {
+		t.Error("probes must not reach tokeninfo")
+	}
+}
+
+func TestRunFinishesCallsInFlightOnShutdown(t *testing.T) {
+	t.Parallel()
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	f := newServer(t, fmt.Sprintf(`
+version: 1
+zoekt: {address: "127.0.0.1:6070"}
+listen:
+  http: {address: %q, shutdownTimeout: 10s}
+authentication: {none: {}}
+`, addr))
+	inList, release := make(chan struct{}), make(chan struct{})
+	f.zoekt.OnList = func(q query.Q) (*zoekt.RepoList, error) {
+		if c, ok := q.(*query.Const); ok && !c.Value {
+			return &zoekt.RepoList{}, nil
+		}
+		close(inList)
+		<-release
+		return &zoekt.RepoList{Repos: []*zoekt.RepoListEntry{{Repository: zoekt.Repository{Name: repo}}}}, nil
+	}
+
+	ctx, stop := context.WithCancel(t.Context())
+	ran := make(chan error, 1)
+	go func() { ran <- f.srv.Run(ctx) }()
+	base := "http://" + addr
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if resp, err := http.Get(base + "/readyz"); err == nil { //nolint:noctx // Polled until the listener is up.
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the server did not become ready")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v0"}, nil).
+		Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: base + "/mcp"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	called := make(chan error, 1)
+	go func() {
+		res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: string(tools.ListRepos), Arguments: map[string]any{"query": ""}})
+		if err == nil && res.IsError {
+			err = fmt.Errorf("tool error: %v", res.Content)
+		}
+		called <- err
+	}()
+	<-inList
+	stop()
+	select {
+	case err := <-ran:
+		t.Fatalf("Run returned %v with a call in flight", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	if err := <-called; err != nil {
+		t.Errorf("the call in flight at shutdown: %v", err)
+	}
+	if err := <-ran; err != nil {
+		t.Errorf("Run = %v, want nil after a graceful shutdown", err)
+	}
+	if resp, err := http.Get(base + "/healthz"); err == nil { //nolint:noctx // Expected to fail at once.
+		_ = resp.Body.Close()
+		t.Error("the listener still accepts connections after Run returned")
+	}
+}
+
+func githubConfig(t *testing.T, tokeninfoURL, githubURL, listen string, identities string) string {
+	t.Helper()
+	dir := t.TempDir()
+	users, token := filepath.Join(dir, "github-users.yaml"), filepath.Join(dir, "github-token")
+	if err := os.WriteFile(users, []byte(identities), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(token, []byte(githubtest.Token), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf(`
+version: 1
+zoekt: {address: "zoekt-webserver:6070"}
+listen:
+  http: {address: %q, publicURL: "http://%s"}
+authentication:
+  google:
+    clientID: %q
+    allowedDomains: [%s]
+    tokeninfoURL: %q
+authorization:
+  repositories:
+    github:
+      orgs: [example]
+      token: {file: %q}
+      apiURL: %q
+      identity:
+        file: {path: %q}
+`, listen, listen, clientID, authtest.AllowedDomain, tokeninfoURL, token, githubURL, users)
+}
+
+func TestGitHubRepositories(t *testing.T) {
+	t.Parallel()
+	ti := authtest.ServeTokeninfo(t, clientID)
+	created := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	gh := githubtest.Serve(t, 100, githubtest.Org{
+		Login: "example",
+		Repos: []githubtest.Repo{
+			{Name: "backend", Created: created, Collaborators: []githubtest.Collaborator{{ID: 101, Login: "alice", Pull: true}}},
+			{Name: "secret", Created: created},
+		},
+	})
+	listen := freeAddr(t)
+	f := newServer(t, githubConfig(t, ti.URL, gh.URL, listen, authtest.ValidEmail+": 101\n"))
+	indexedNow := zoekt.IndexMetadata{IndexTime: time.Now()}
+	f.zoekt.OnList = func(q query.Q) (*zoekt.RepoList, error) {
+		names := []string{repo}
+		if _, restricted := q.(*query.And); !restricted {
+			names = append(names, "github.com/example/secret")
+		}
+		var list zoekt.RepoList
+		for _, n := range names {
+			list.Repos = append(list.Repos, &zoekt.RepoListEntry{Repository: zoekt.Repository{Name: n}, IndexMetadata: indexedNow})
+		}
+		return &list, nil
+	}
+	cs := authtest.Connect(t, serveHTTP(t, f.srv.Handler())+"/mcp", authtest.Valid)
+	listRepos := func() string {
+		t.Helper()
+		res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: string(tools.ListRepos), Arguments: map[string]any{"query": ""}})
+		if err != nil || res.IsError {
+			t.Fatalf("list_repos: %v, %v", res, err)
+		}
+		text, _ := res.Content[0].(*mcp.TextContent)
+		return text.Text
+	}
+
+	if got := listRepos(); !strings.Contains(got, "unavailable") || len(gh.Requests()) != 0 {
+		t.Errorf("before Run: %q after %d GitHub requests, want the unavailable Reason and no request", got, len(gh.Requests()))
+	}
+
+	ctx, stop := context.WithCancel(t.Context())
+	ran := make(chan error, 1)
+	go func() { ran <- f.srv.Run(ctx) }()
+	deadline := time.Now().Add(10 * time.Second)
+	got := listRepos()
+	for !strings.Contains(got, repo) {
+		if time.Now().After(deadline) {
+			t.Fatalf("list_repos after Run started: %q, want %s", got, repo)
+		}
+		time.Sleep(20 * time.Millisecond)
+		got = listRepos()
+	}
+	requests := len(gh.Requests())
+	for range 3 {
+		if got := listRepos(); strings.Contains(got, "secret") {
+			t.Errorf("list_repos = %q, names the repository alice may not read", got)
+		}
+	}
+	if n := len(gh.Requests()); n != requests {
+		t.Errorf("three tool calls made %d GitHub requests, want none", n-requests)
+	}
+	stop()
+	select {
+	case err := <-ran:
+		if err != nil {
+			t.Errorf("Run = %v, want nil", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not return after its context ended")
+	}
+
+	lines := f.audit.lines(t)
+	if last := lines[len(lines)-1]; last["github_user"] != "101" || last["grants_age_s"] == nil {
+		t.Errorf("audit line %v, want github_user 101 and grants_age_s", last)
+	}
+	if first := lines[0]; first["github_user"] != "101" || first["results"] != 0.0 {
+		t.Errorf("audit line before Run %v, want github_user 101 and no results", first)
+	}
+}
+
+func TestGitHubNeedsItsFiles(t *testing.T) {
+	t.Parallel()
+	gh := githubtest.Serve(t, 100)
+	yaml := githubConfig(t, "https://oauth2.googleapis.com/tokeninfo", gh.URL, "127.0.0.1:8080", "alice@example.com: 101\n")
+	for name, edit := range map[string]func(string) string{
+		"missing identity file": func(y string) string { return strings.Replace(y, "github-users.yaml", "absent.yaml", 1) },
+		"missing token file":    func(y string) string { return strings.Replace(y, "github-token", "absent-token", 1) },
+	} {
+		cfg, err := config.Parse([]byte(edit(yaml)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		discard := slog.New(slog.DiscardHandler)
+		if _, err := server.New(cfg, fakezoekt.Dial(t, &fakezoekt.Server{}), discard, discard); err == nil {
+			t.Errorf("%s: New succeeded", name)
+		}
+	}
+}
+
+func linkConfig(t *testing.T, issuer, githubURL string) string {
+	t.Helper()
+	dir := t.TempDir()
+	token, web, app := filepath.Join(dir, "github-token"), filepath.Join(dir, "web-secret"), filepath.Join(dir, "app-secret")
+	for path, value := range map[string]string{token: githubtest.Token, web: "web-secret", app: githubtest.ClientSecret} {
+		if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return fmt.Sprintf(`
+version: 1
+zoekt: {address: "zoekt-webserver:6070"}
+listen:
+  http: {address: ":8080", publicURL: %q}
+authentication:
+  oidc: {issuer: %q, audience: zoekt-mcp, allowedDomains: [%s]}
+authorization:
+  repositories:
+    github:
+      orgs: [example]
+      token: {file: %q}
+      apiURL: %q
+      identity:
+        link:
+          oidc: {clientID: zoekt-mcp-link, clientSecret: {file: %q}}
+          github: {clientID: %q, clientSecret: {file: %q}, webURL: %q}
+          store: {file: {path: %q}}
+`, publicURL, issuer, authtest.AllowedDomain, token, githubURL, web, githubtest.ClientID, app, githubURL, filepath.Join(dir, "github-links.json"))
+}
+
+func TestGitHubLink(t *testing.T) {
+	t.Parallel()
+	iss := authtest.ServeIssuer(t)
+	gh := githubtest.Serve(t, 100)
+	f := newServer(t, linkConfig(t, iss.URL, gh.URL))
+	base := serveHTTP(t, f.srv.Handler())
+
+	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/link", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := noFollow.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if loc := resp.Header.Get("Location"); resp.StatusCode != http.StatusFound || !strings.HasPrefix(loc, iss.URL+"/authorize?") {
+		t.Errorf("GET /link: %d to %q, want a redirect to the issuer", resp.StatusCode, loc)
+	}
+
+	cs := authtest.Connect(t, base+"/mcp", iss.Sign(t, jwt.SigningMethodRS256, iss.Claims("zoekt-mcp")))
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: string(tools.ListRepos), Arguments: map[string]any{"query": ""}})
+	if err != nil || res.IsError {
+		t.Fatalf("list_repos: %v, %v", res, err)
+	}
+	if text, _ := res.Content[0].(*mcp.TextContent); !strings.Contains(text.Text, "Open "+publicURL+"/link in a browser") {
+		t.Errorf("list_repos before linking = %q, want the link page", text.Text)
+	}
+	if lines := f.audit.lines(t); len(lines) != 1 || lines[0]["github_user"] != "unlinked" {
+		t.Errorf("audit = %v, want one unlinked call", lines)
+	}
+}
+
+func TestGitHubLinkNeedsItsSecretsAndStore(t *testing.T) {
+	t.Parallel()
+	yaml := linkConfig(t, "https://idp.example.com", "https://api.github.example.com")
+	for name, edit := range map[string]func(string) string{
+		"missing web client secret": func(y string) string { return strings.Replace(y, "web-secret", "absent", 1) },
+		"missing App client secret": func(y string) string { return strings.Replace(y, "app-secret", "absent", 1) },
+		"missing store directory":   func(y string) string { return strings.Replace(y, "github-links.json", "absent/github-links.json", 1) },
+	} {
+		cfg, err := config.Parse([]byte(edit(yaml)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		discard := slog.New(slog.DiscardHandler)
+		if _, err := server.New(cfg, fakezoekt.Dial(t, &fakezoekt.Server{}), discard, discard); err == nil {
+			t.Errorf("%s: New succeeded", name)
+		}
+	}
+}
+
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	return ln.Addr().String()
+}

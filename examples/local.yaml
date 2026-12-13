@@ -1,0 +1,11 @@
+# Serve a local MCP client over stdio.
+# Start Zoekt with scripts/zoekt.sh serve before connecting the client.
+#
+#   zoekt-mcp-server serve -config examples/local.yaml
+version: 1
+zoekt:
+  address: 127.0.0.1:6070
+listen:
+  stdio: {}
+authentication:
+  none: {}

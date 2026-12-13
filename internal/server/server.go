@@ -1,0 +1,222 @@
+// Package server connects MCP tools to Zoekt over stdio or HTTP.
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"google.golang.org/grpc"
+
+	"github.com/zoekt-tools/zoekt-mcp-server/internal/access"
+	"github.com/zoekt-tools/zoekt-mcp-server/internal/authn"
+	"github.com/zoekt-tools/zoekt-mcp-server/internal/cli"
+	"github.com/zoekt-tools/zoekt-mcp-server/internal/config"
+	"github.com/zoekt-tools/zoekt-mcp-server/internal/github"
+	"github.com/zoekt-tools/zoekt-mcp-server/internal/index"
+	"github.com/zoekt-tools/zoekt-mcp-server/internal/link"
+	"github.com/zoekt-tools/zoekt-mcp-server/tools"
+)
+
+const (
+	readHeaderTimeout = 10 * time.Second
+	readTimeout       = 30 * time.Second
+	// writeTimeout is well above one tool call, which tools.Limits bounds at
+	// 10s by default.
+	writeTimeout   = time.Minute
+	idleTimeout    = 2 * time.Minute
+	maxHeaderBytes = 64 << 10
+	// maxBodyBytes is far above the arguments of any tool call.
+	maxBodyBytes    = 1 << 20
+	readyTimeout    = 2 * time.Second
+	providerTimeout = 10 * time.Second
+	// storeTimeout covers finding credentials, reading the link object and
+	// creating it at start.
+	storeTimeout = 30 * time.Second
+)
+
+// Server manages MCP sessions, authentication, and repository-permission refreshes.
+type Server struct {
+	cfg    *config.Config
+	mcp    *mcp.Server
+	authn  *authn.Authenticator
+	zoekt  *index.Client
+	logger *slog.Logger
+	// grants is nil unless authorization.repositories.github is set.
+	grants *github.Refresher
+	link   *link.Link
+}
+
+// New reads the GitHub credentials, the identity file or the link secrets
+// and store that cfg names, so that a missing one fails here. It calls
+// neither GitHub, Zoekt, nor the identity provider.
+func New(cfg *config.Config, zoekt grpc.ClientConnInterface, logger, audit *slog.Logger) (*Server, error) {
+	var publicURL string
+	if h := cfg.Listen.HTTP; h != nil {
+		publicURL = h.PublicURL
+	}
+	s := &Server{cfg: cfg, zoekt: index.New(zoekt), logger: logger}
+	var gh *access.GitHub
+	if g := cfg.Authorization.Repositories.GitHub; g != nil {
+		var err error
+		if gh, err = s.github(g, publicURL); err != nil {
+			return nil, err
+		}
+	}
+	s.authn = authn.New(cfg.Authentication, publicURL, &http.Client{Timeout: providerTimeout}, logger)
+	s.mcp = mcp.NewServer(&mcp.Implementation{Name: "zoekt-mcp-server", Version: cli.Version()}, &mcp.ServerOptions{Logger: logger})
+	err := tools.Register(s.mcp, zoekt, tools.Host{
+		Identify: s.authn.Identify,
+		Policy:   access.New(cfg.Authorization, gh, logger),
+		Audit: func(ctx context.Context, r tools.Record) {
+			audit.LogAttrs(ctx, slog.LevelInfo, "tool call", r.LogAttrs()...)
+		},
+		Logger: logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Server) github(g *config.GitHub, publicURL string) (*access.GitHub, error) {
+	gh := &access.GitHub{}
+	var identity github.Identity
+	var err error
+	switch id := g.Identity; {
+	case id.File != nil && id.Link == nil:
+		identity, err = github.NewFileIdentity(id.File.Path)
+	case id.Link != nil && id.File == nil:
+		s.link, err = s.newLink(g, publicURL)
+		if err == nil {
+			identity, gh.LinkURL = s.link, s.link.URL()
+		}
+	default:
+		err = errors.New("authorization.repositories.github.identity: exactly one of file or link is required")
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.grants, err = github.NewRefresher(g, s.zoekt.View(index.All()), nil, s.logger)
+	if err != nil {
+		return nil, err
+	}
+	gh.Identity, gh.Grants = github.Cached(identity, g.IdentityTTL), s.grants
+	return gh, nil
+}
+
+func (s *Server) newLink(g *config.GitHub, publicURL string) (*link.Link, error) {
+	l := g.Identity.Link
+	secret, err := l.OIDC.ClientSecret.Load()
+	if err != nil {
+		return nil, err
+	}
+	hc := &http.Client{Timeout: providerTimeout}
+	provider, err := authn.NewProvider(s.cfg.Authentication, l.OIDC.ClientID, secret, hc, s.logger)
+	if err != nil {
+		return nil, err
+	}
+	ua, err := github.NewUserAuth(g, hc, s.logger)
+	if err != nil {
+		return nil, err
+	}
+	var store link.Store
+	if g := l.Store.GCS; g != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
+		store, err = link.NewGCSStore(ctx, g.Endpoint, g.Bucket, g.Object)
+		cancel()
+	} else {
+		store, err = link.NewFileStore(l.Store.File.Path)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return link.New(publicURL, provider, ua, store, s.logger), nil
+}
+
+// Handler builds the HTTP routes for MCP, account linking, and health checks.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	s.authn.Mount(mux, mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s.mcp }, &mcp.StreamableHTTPOptions{
+		Stateless:           true,
+		MaxRequestBodyBytes: maxBodyBytes,
+		Logger:              s.logger,
+	}))
+	if s.link != nil {
+		s.link.Mount(mux)
+	}
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "ok\n")
+	})
+	mux.HandleFunc("GET /readyz", s.ready)
+	return mux
+}
+
+func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), readyTimeout)
+	defer cancel()
+	if err := s.zoekt.Ping(ctx); err != nil {
+		s.logger.WarnContext(ctx, "not ready", "error", err)
+		http.Error(w, "zoekt is unreachable", http.StatusServiceUnavailable)
+		return
+	}
+	_, _ = io.WriteString(w, "ok\n")
+}
+
+// Run serves until ctx ends. With repositories.github, it refreshes the
+// grants for as long, and returns only after the refresh has stopped.
+func (s *Server) Run(ctx context.Context) error {
+	var refresh sync.WaitGroup
+	defer refresh.Wait()
+	ctx, stopRefresh := context.WithCancel(ctx)
+	defer stopRefresh()
+	if s.grants != nil {
+		refresh.Go(func() { s.grants.Run(ctx) })
+	}
+	h := s.cfg.Listen.HTTP
+	if h == nil {
+		if err := s.mcp.Run(ctx, &mcp.StdioTransport{}); err != nil && !errors.Is(err, context.Canceled) {
+			return err
+		}
+		return nil
+	}
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", h.Address)
+	if err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
+	srv := &http.Server{
+		Handler:           s.Handler(),
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		WriteTimeout:      writeTimeout,
+		IdleTimeout:       idleTimeout,
+		MaxHeaderBytes:    maxHeaderBytes,
+		ErrorLog:          slog.NewLogLogger(s.logger.Handler(), slog.LevelWarn),
+	}
+	errc := make(chan error, 1)
+	go func() { errc <- srv.Serve(ln) }()
+	s.logger.InfoContext(ctx, "listening", "address", ln.Addr().String(), "public_url", h.PublicURL)
+
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+	}
+	s.logger.InfoContext(ctx, "shutting down", "timeout", h.ShutdownTimeout.String())
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), h.ShutdownTimeout)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		return fmt.Errorf("shutdown: %w", err)
+	}
+	if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}

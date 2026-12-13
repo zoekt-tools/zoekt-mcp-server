@@ -1,0 +1,42 @@
+# Let each caller link a GitHub account through browser sign-in.
+# The caller opens https://zoekt-mcp.example.com/link and signs in to Google and GitHub.
+#
+# Register these redirect URIs.
+# Google web client uses https://zoekt-mcp.example.com/link/callback/oidc
+# GitHub App uses https://zoekt-mcp.example.com/link/callback/github
+#
+# Use one instance or route each browser to the same instance during account linking.
+# Keep /data on persistent storage, or use the Cloud Storage option below.
+#
+#   zoekt-mcp-server serve -config /etc/zoekt-mcp-server/config.yaml
+version: 1
+zoekt:
+  address: zoekt-webserver:6070
+listen:
+  http:
+    address: :8080
+    publicURL: https://zoekt-mcp.example.com
+authentication:
+  google:
+    clientID: 1234567890-abcdefghijklmnop.apps.googleusercontent.com
+    allowedDomains: [example.com]
+authorization:
+  repositories:
+    github:
+      orgs: [example-org, example-private]
+      app:
+        id: 12345
+        privateKey: {file: /secrets/github-app.pem}
+      identity:
+        link:
+          oidc:
+            clientID: 1234567890-webclient.apps.googleusercontent.com
+            clientSecret: {file: /secrets/google-web-client-secret}
+          github:
+            clientID: Iv1.0123456789abcdef
+            clientSecret: {file: /secrets/github-app-client-secret}
+          # Use Cloud Storage for multiple instances or storage without a persistent disk.
+          #   store:
+          #     gcs: {bucket: zoekt-mcp-links, object: github-links.json}
+          store:
+            file: {path: /data/github-links.json}
