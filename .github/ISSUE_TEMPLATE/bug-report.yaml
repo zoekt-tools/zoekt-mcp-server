@@ -1,0 +1,38 @@
+name: Bug report
+description: Report a bug or unexpected behavior.
+labels:
+  - bug
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: |
+        Include a minimal example that reproduces the problem.
+        Describe the expected and actual behavior.
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: Enter the operating system and architecture.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Enter the server version or commit.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: MCP client and transport
+      description: Include the client version and transport (stdio or HTTP).
+  - type: textarea
+    id: details
+    attributes:
+      label: Configuration and logs
+      description: Remove credentials and other private data.
