@@ -37,8 +37,14 @@ UPDATE_SNAPSHOTS=true go test ./tools/...
 
 Review the snapshot diff before you commit.
 
+## Issues
+
+Use the [issue forms](.github/ISSUE_TEMPLATE/).
+
 ## Pull requests
 
-Keep each pull request focused on one change. Explain its purpose and how you tested it. Use a [Conventional Commit](https://www.conventionalcommits.org/) title.
+Use the [pull request template](.github/PULL_REQUEST_TEMPLATE.md).
 
-Describe compatibility effects when you change tool schemas, result formats, configuration, audit fields, or HTTP responses.
+Keep each pull request focused on one change.
+
+Use [Conventional Commits](https://www.conventionalcommits.org/) for pull request titles and commit messages, such as `feat: add search`. Use `<type>/<kebab-case>` for branch names, such as `feat/add-search`.
