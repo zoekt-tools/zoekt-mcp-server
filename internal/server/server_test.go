@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -83,7 +84,7 @@ func newServer(t *testing.T, yaml string) fixture {
 		},
 	}}
 	logger := slog.New(slog.NewJSONHandler(t.Output(), nil))
-	f.srv, err = server.New(cfg, fakezoekt.Dial(t, f.zoekt), logger, slog.New(slog.NewJSONHandler(f.audit, nil)))
+	f.srv, err = server.New(t.Context(), cfg, fakezoekt.Dial(t, f.zoekt), logger, slog.New(slog.NewJSONHandler(f.audit, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +262,7 @@ func TestHealthAndReadiness(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	discard := slog.New(slog.DiscardHandler)
-	srv, err := server.New(cfg, conn, discard, discard)
+	srv, err := server.New(t.Context(), cfg, conn, discard, discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,8 +278,25 @@ func TestHealthAndReadiness(t *testing.T) {
 	}
 }
 
-func TestRunFinishesCallsInFlightOnShutdown(t *testing.T) {
+func TestRunShutsDownWithCallsInFlight(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+		wantErr error
+	}{
+		{name: "drain calls before the deadline", timeout: 10 * time.Second},
+		{name: "close connections after the deadline", timeout: 50 * time.Millisecond, wantErr: context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			testShutdown(t, tc.timeout, tc.wantErr)
+		})
+	}
+}
+
+func testShutdown(t *testing.T, timeout time.Duration, wantErr error) {
+	t.Helper()
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -289,20 +307,23 @@ func TestRunFinishesCallsInFlightOnShutdown(t *testing.T) {
 version: 1
 zoekt: {address: "127.0.0.1:6070"}
 listen:
-  http: {address: %q, shutdownTimeout: 10s}
+  http: {address: %q, shutdownTimeout: %s}
 authentication: {none: {}}
-`, addr))
-	inList, release := make(chan struct{}), make(chan struct{})
+`, addr, timeout))
+	inList, hold := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	defer release()
 	f.zoekt.OnList = func(q query.Q) (*zoekt.RepoList, error) {
 		if c, ok := q.(*query.Const); ok && !c.Value {
 			return &zoekt.RepoList{}, nil
 		}
 		close(inList)
-		<-release
+		<-hold
 		return &zoekt.RepoList{Repos: []*zoekt.RepoListEntry{{Repository: zoekt.Repository{Name: repo}}}}, nil
 	}
 
 	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
 	ran := make(chan error, 1)
 	go func() { ran <- f.srv.Run(ctx) }()
 	base := "http://" + addr
@@ -325,6 +346,7 @@ authentication: {none: {}}
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = cs.Close() })
 	called := make(chan error, 1)
 	go func() {
 		res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: string(tools.ListRepos), Arguments: map[string]any{"query": ""}})
@@ -335,17 +357,29 @@ authentication: {none: {}}
 	}()
 	<-inList
 	stop()
+	if wantErr == nil {
+		select {
+		case err := <-ran:
+			t.Fatalf("Run returned %v with a call in flight", err)
+		case <-time.After(200 * time.Millisecond):
+		}
+		release()
+	}
 	select {
 	case err := <-ran:
-		t.Fatalf("Run returned %v with a call in flight", err)
-	case <-time.After(200 * time.Millisecond):
+		if !errors.Is(err, wantErr) {
+			t.Errorf("Run returned %v, want %v", err, wantErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return after shutdown")
 	}
-	close(release)
-	if err := <-called; err != nil {
-		t.Errorf("the call in flight at shutdown: %v", err)
-	}
-	if err := <-ran; err != nil {
-		t.Errorf("Run = %v, want nil after a graceful shutdown", err)
+	select {
+	case err := <-called:
+		if (err == nil) != (wantErr == nil) {
+			t.Errorf("call in flight returned %v for shutdown with %v", err, wantErr)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("the call's connection stayed open after shutdown")
 	}
 	if resp, err := http.Get(base + "/healthz"); err == nil { //nolint:noctx // Expected to fail at once.
 		_ = resp.Body.Close()
@@ -477,7 +511,7 @@ func TestGitHubNeedsItsFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 		discard := slog.New(slog.DiscardHandler)
-		if _, err := server.New(cfg, fakezoekt.Dial(t, &fakezoekt.Server{}), discard, discard); err == nil {
+		if _, err := server.New(t.Context(), cfg, fakezoekt.Dial(t, &fakezoekt.Server{}), discard, discard); err == nil {
 			t.Errorf("%s: New succeeded", name)
 		}
 	}
@@ -560,7 +594,7 @@ func TestGitHubLinkNeedsItsSecretsAndStore(t *testing.T) {
 			t.Fatal(err)
 		}
 		discard := slog.New(slog.DiscardHandler)
-		if _, err := server.New(cfg, fakezoekt.Dial(t, &fakezoekt.Server{}), discard, discard); err == nil {
+		if _, err := server.New(t.Context(), cfg, fakezoekt.Dial(t, &fakezoekt.Server{}), discard, discard); err == nil {
 			t.Errorf("%s: New succeeded", name)
 		}
 	}

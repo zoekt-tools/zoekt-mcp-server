@@ -42,7 +42,7 @@ type Refresher struct {
 }
 
 // NewRefresher reads the credentials that cfg names. hc may be nil.
-func NewRefresher(cfg *config.GitHub, idx Index, hc *http.Client, logger *slog.Logger) (*Refresher, error) {
+func NewRefresher(ctx context.Context, cfg *config.GitHub, idx Index, hc *http.Client, logger *slog.Logger) (*Refresher, error) {
 	base, err := url.Parse(cfg.APIURL)
 	if err != nil {
 		return nil, fmt.Errorf("github apiURL: %w", err)
@@ -60,7 +60,7 @@ func NewRefresher(cfg *config.GitHub, idx Index, hc *http.Client, logger *slog.L
 	case cfg.App != nil && cfg.Token != nil:
 		return nil, errors.New("github: only one of app or token may be set")
 	case cfg.App != nil:
-		if r.creds, err = newApp(cfg.App, api); err != nil {
+		if r.creds, err = newApp(ctx, cfg.App, api); err != nil {
 			return nil, err
 		}
 	case cfg.Token != nil:
@@ -106,6 +106,10 @@ func (r *Refresher) Refresh(ctx context.Context) error {
 	}
 	var errs []error
 	for _, org := range r.orgs {
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+			break
+		}
 		og, err := r.refreshOrg(ctx, org)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", org, err))

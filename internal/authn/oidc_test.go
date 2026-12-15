@@ -1,12 +1,14 @@
 package authn
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -63,6 +65,50 @@ func TestOIDCAcceptsTheIssuersTokens(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestOIDCCanceledWaiterLeavesSharedKeyFetchRunning(t *testing.T) {
+	t.Parallel()
+	iss := authtest.NewIssuer(t, "https://idp.example.com")
+	synctest.Test(t, func(t *testing.T) {
+		started, hold := make(chan struct{}), make(chan struct{})
+		release := sync.OnceFunc(func() { close(hold) })
+		defer release()
+		hc := &http.Client{Transport: served{h: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			close(started)
+			<-hold
+			iss.ServeHTTP(w, r)
+		})}}
+		o := newOIDC(config.OIDC{Issuer: iss.URL, Audience: audience, JWKSURL: iss.URL + "/keys"}, hc, slog.New(slog.DiscardHandler))
+		token := iss.Sign(t, jwt.SigningMethodRS256, iss.Claims(audience))
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		first, second := make(chan error, 1), make(chan error, 1)
+		go func() {
+			_, err := o.verify(ctx, token)
+			first <- err
+		}()
+		<-started
+		go func() {
+			_, err := o.verify(t.Context(), token)
+			second <- err
+		}()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		select {
+		case err := <-first:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("canceled verification returned %v, want context.Canceled", err)
+			}
+		default:
+			t.Error("canceled verification still blocked on the shared key fetch")
+		}
+		release()
+		if err := <-second; err != nil {
+			t.Errorf("live verification returned %v, want success", err)
+		}
+	})
 }
 
 func TestOIDCRefusesTokens(t *testing.T) {

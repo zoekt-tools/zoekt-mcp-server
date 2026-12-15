@@ -28,17 +28,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprint(stderr, usage)
 		return 2
 	}
+	var output string
 	switch args[0] {
 	case "serve":
 		return serve(args[1:], stderr)
 	case "-h", "-help", "--help":
-		_, _ = fmt.Fprint(stdout, usage)
-		return 0
+		output = usage
 	case "-version", "--version":
-		_, _ = fmt.Fprintln(stdout, cli.Version())
-		return 0
+		output = cli.Version() + "\n"
 	default:
 		_, _ = fmt.Fprintf(stderr, "unknown command %q\n\n%s", args[0], usage)
 		return 2
 	}
+	if _, err := io.WriteString(stdout, output); err != nil {
+		_, _ = fmt.Fprintf(stderr, "write stdout: %v\n", err)
+		return 1
+	}
+	return 0
 }

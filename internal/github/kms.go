@@ -28,13 +28,13 @@ type googleKMSKey struct {
 	version string
 }
 
-func googleKMSSigner(version string) (appSigner, error) {
+func googleKMSSigner(ctx context.Context, version string) (appSigner, error) {
 	// The token source uses this client for ADC exchanges throughout the server's lifetime.
-	ctx := context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{
+	tokenCtx := context.WithValue(context.WithoutCancel(ctx), oauth2.HTTPClient, &http.Client{
 		Timeout:       kmsTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	})
-	hc, err := google.DefaultClient(ctx, kmsScope)
+	hc, err := google.DefaultClient(tokenCtx, kmsScope)
 	if err != nil {
 		return nil, fmt.Errorf("github app Cloud KMS credentials: %w", err)
 	}

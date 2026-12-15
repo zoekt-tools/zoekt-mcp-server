@@ -54,10 +54,9 @@ type Server struct {
 	link   *link.Link
 }
 
-// New reads the GitHub credentials, the identity file or the link secrets
-// and store that cfg names, so that a missing one fails here. It calls
-// neither GitHub, Zoekt, nor the identity provider.
-func New(cfg *config.Config, zoekt grpc.ClientConnInterface, logger, audit *slog.Logger) (*Server, error) {
+// New loads the credentials and identity data named in cfg and initializes
+// any configured link store. ctx bounds startup requests to that store.
+func New(ctx context.Context, cfg *config.Config, zoekt grpc.ClientConnInterface, logger, audit *slog.Logger) (*Server, error) {
 	var publicURL string
 	if h := cfg.Listen.HTTP; h != nil {
 		publicURL = h.PublicURL
@@ -66,7 +65,7 @@ func New(cfg *config.Config, zoekt grpc.ClientConnInterface, logger, audit *slog
 	var gh *access.GitHub
 	if g := cfg.Authorization.Repositories.GitHub; g != nil {
 		var err error
-		if gh, err = s.github(g, publicURL); err != nil {
+		if gh, err = s.github(ctx, g, publicURL); err != nil {
 			return nil, err
 		}
 	}
@@ -86,7 +85,7 @@ func New(cfg *config.Config, zoekt grpc.ClientConnInterface, logger, audit *slog
 	return s, nil
 }
 
-func (s *Server) github(g *config.GitHub, publicURL string) (*access.GitHub, error) {
+func (s *Server) github(ctx context.Context, g *config.GitHub, publicURL string) (*access.GitHub, error) {
 	gh := &access.GitHub{}
 	var identity github.Identity
 	var err error
@@ -94,7 +93,7 @@ func (s *Server) github(g *config.GitHub, publicURL string) (*access.GitHub, err
 	case id.File != nil && id.Link == nil:
 		identity, err = github.NewFileIdentity(id.File.Path)
 	case id.Link != nil && id.File == nil:
-		s.link, err = s.newLink(g, publicURL)
+		s.link, err = s.newLink(ctx, g, publicURL)
 		if err == nil {
 			identity, gh.LinkURL = s.link, s.link.URL()
 		}
@@ -104,7 +103,7 @@ func (s *Server) github(g *config.GitHub, publicURL string) (*access.GitHub, err
 	if err != nil {
 		return nil, err
 	}
-	s.grants, err = github.NewRefresher(g, s.zoekt.View(index.All()), nil, s.logger)
+	s.grants, err = github.NewRefresher(ctx, g, s.zoekt.View(index.All()), nil, s.logger)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +111,7 @@ func (s *Server) github(g *config.GitHub, publicURL string) (*access.GitHub, err
 	return gh, nil
 }
 
-func (s *Server) newLink(g *config.GitHub, publicURL string) (*link.Link, error) {
+func (s *Server) newLink(ctx context.Context, g *config.GitHub, publicURL string) (*link.Link, error) {
 	l := g.Identity.Link
 	secret, err := l.OIDC.ClientSecret.Load()
 	if err != nil {
@@ -129,9 +128,9 @@ func (s *Server) newLink(g *config.GitHub, publicURL string) (*link.Link, error)
 	}
 	var store link.Store
 	if g := l.Store.GCS; g != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
+		ctx, cancel := context.WithTimeout(ctx, storeTimeout)
+		defer cancel()
 		store, err = link.NewGCSStore(ctx, g.Endpoint, g.Bucket, g.Object)
-		cancel()
 	} else {
 		store, err = link.NewFileStore(l.Store.File.Path)
 	}
@@ -212,11 +211,15 @@ func (s *Server) Run(ctx context.Context) error {
 	s.logger.InfoContext(ctx, "shutting down", "timeout", h.ShutdownTimeout.String())
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), h.ShutdownTimeout)
 	defer cancel()
+	var shutdownErr error
 	if err := srv.Shutdown(shutdownCtx); err != nil {
-		return fmt.Errorf("shutdown: %w", err)
+		shutdownErr = fmt.Errorf("shutdown: %w", err)
+		if err := srv.Close(); err != nil {
+			shutdownErr = errors.Join(shutdownErr, fmt.Errorf("close HTTP server: %w", err))
+		}
 	}
 	if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
-		return err
+		return errors.Join(shutdownErr, err)
 	}
-	return nil
+	return shutdownErr
 }

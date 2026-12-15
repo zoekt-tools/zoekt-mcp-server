@@ -87,6 +87,9 @@ func (o *oidc) claims(ctx context.Context, token string) (oidcClaims, error) {
 		return o.keys.lookup(ctx, kid)
 	})
 	if err != nil {
+		if err := ctx.Err(); err != nil {
+			return c, err
+		}
 		if errors.Is(err, errUnavailable) {
 			return c, errUnavailable
 		}
@@ -151,13 +154,19 @@ type signingKey struct {
 }
 
 func (s *keySet) lookup(ctx context.Context, kid string) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	keys, fresh := s.keys, time.Since(s.fetched) < keysMaxAge
 	s.mu.Unlock()
 	if key, ok := pick(keys, kid); ok && fresh {
 		return key, nil
 	}
-	keys = s.refresh(ctx)
+	keys, err := s.refresh(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if key, ok := pick(keys, kid); ok {
 		return key, nil
 	}
@@ -167,8 +176,8 @@ func (s *keySet) lookup(ctx context.Context, kid string) (any, error) {
 	return nil, errUnknownKey
 }
 
-func (s *keySet) refresh(ctx context.Context) []signingKey {
-	v, _, _ := s.group.Do("", func() (any, error) {
+func (s *keySet) refresh(ctx context.Context) ([]signingKey, error) {
+	result := s.group.DoChan("", func() (any, error) {
 		s.mu.Lock()
 		keys, due := s.keys, time.Since(s.tried) >= refetchInterval
 		if due {
@@ -190,8 +199,12 @@ func (s *keySet) refresh(ctx context.Context) []signingKey {
 		s.mu.Unlock()
 		return fetched, nil
 	})
-	keys, _ := v.([]signingKey)
-	return keys
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-result:
+		return res.Val.([]signingKey), res.Err
+	}
 }
 
 func pick(keys []signingKey, kid string) (any, bool) {

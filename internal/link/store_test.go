@@ -50,6 +50,13 @@ func testStore(t *testing.T, s link.Store) {
 		t.Error("alice at another issuer was found")
 	}
 
+	if err := s.Bind(ctx, binding("alice", 0)); err == nil {
+		t.Error("replacing a binding with an invalid GitHub ID succeeded")
+	}
+	if b, ok := lookup(t, s, "alice"); !ok || b.GitHubID != 101 {
+		t.Errorf("after an invalid binding, alice = %+v, %v, want 101", b, ok)
+	}
+
 	if err := s.Bind(ctx, binding("mallory", 101)); !errors.Is(err, link.ErrTaken) {
 		t.Errorf("mallory binding alice's GitHub ID: got %v, want ErrTaken", err)
 	}
@@ -144,6 +151,8 @@ func TestFileStoreRejectsABadFile(t *testing.T) {
 	}
 	for name, body := range map[string]string{
 		"not JSON":          "alice: 101\n",
+		"two documents":     `{"bindings":[]} {"bindings":[]}`,
+		"trailing garbage":  `{"bindings":[]} trailing`,
 		"unknown field":     `{"bindings":[],"tokens":[]}`,
 		"no subject":        `{"bindings":[` + row("", 101) + `]}`,
 		"zero ID":           `{"bindings":[` + row("alice", 0) + `]}`,

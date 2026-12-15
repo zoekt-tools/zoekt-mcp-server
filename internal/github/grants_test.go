@@ -125,7 +125,7 @@ func newSetup(t *testing.T, gh *githubtest.Server, idx *fakeIndex, orgs []string
 	if edit != nil {
 		edit(cfg)
 	}
-	r, err := github.NewRefresher(cfg, idx, nil, slog.New(slog.DiscardHandler))
+	r, err := github.NewRefresher(t.Context(), cfg, idx, nil, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -488,7 +488,7 @@ func TestNewRefresherChecksCredentials(t *testing.T) {
 	} {
 		cfg := &config.GitHub{Orgs: []string{"example-org"}, Token: new(writeSecret(t, []byte(githubtest.Token))), APIURL: gh.URL, Refresh: time.Minute, MaxStale: time.Hour}
 		edit(cfg)
-		if _, err := github.NewRefresher(cfg, indexOf(), nil, slog.New(slog.DiscardHandler)); err == nil {
+		if _, err := github.NewRefresher(t.Context(), cfg, indexOf(), nil, slog.New(slog.DiscardHandler)); err == nil {
 			t.Errorf("%s: NewRefresher succeeded", name)
 		}
 	}
@@ -504,7 +504,7 @@ func TestNewRefresherWithGoogleKMS(t *testing.T) {
 		},
 		APIURL: config.DefaultGitHubAPIURL,
 	}
-	if _, err := github.NewRefresher(cfg, indexOf(), nil, slog.New(slog.DiscardHandler)); err != nil {
+	if _, err := github.NewRefresher(t.Context(), cfg, indexOf(), nil, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatalf("initialize with Cloud KMS and ADC: %v", err)
 	}
 }
