@@ -52,6 +52,20 @@ authorization:
         file: {path: /etc/zoekt-mcp-server/github-users.yaml}
 `
 
+const githubKMSKeyVersion = "projects/example-project/locations/global/keyRings/github/cryptoKeys/app/cryptoKeyVersions/1"
+
+func TestGitHubAppWithGoogleKMS(t *testing.T) {
+	t.Parallel()
+	cfg, err := Parse([]byte(withGitHub("privateKey: {file: /secrets/github-app.pem}", "googleKMSKeyVersion: "+githubKMSKeyVersion)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := cfg.Authorization.Repositories.GitHub.App
+	if app.PrivateKey != nil || app.GoogleKMSKeyVersion != githubKMSKeyVersion {
+		t.Fatalf("GitHub App = %+v, want only the Cloud KMS key version", app)
+	}
+}
+
 // withGitHub is google with authorization.repositories.github instead of
 // none and no tool rules.
 func withGitHub(edit ...string) string {
@@ -330,6 +344,9 @@ func TestValidationErrors(t *testing.T) {
 		{name: "github neither app nor token", yaml: withGitHub("      app:\n        id: 12345\n        privateKey: {file: /secrets/github-app.pem}\n", ""), want: "authorization.repositories.github: one of app or token is required"},
 		{name: "github app without id", yaml: withGitHub("        id: 12345\n", ""), want: "authorization.repositories.github.app.id: must be the GitHub App's numeric ID"},
 		{name: "github app key in two places", yaml: withGitHub("{file: /secrets/github-app.pem}", "{file: /secrets/github-app.pem, env: KEY}"), want: "authorization.repositories.github.app.privateKey: only one of file or env may be set"},
+		{name: "github app without a signing key", yaml: withGitHub("        privateKey: {file: /secrets/github-app.pem}\n", ""), want: "authorization.repositories.github.app: one of privateKey or googleKMSKeyVersion is required"},
+		{name: "github app with two signing keys", yaml: withGitHub("        privateKey:", "        googleKMSKeyVersion: "+githubKMSKeyVersion+"\n        privateKey:"), want: "authorization.repositories.github.app: only one of privateKey or googleKMSKeyVersion may be set"},
+		{name: "github app without a KMS key version number", yaml: withGitHub("privateKey: {file: /secrets/github-app.pem}", "googleKMSKeyVersion: "+strings.TrimSuffix(githubKMSKeyVersion, "/1")), want: "authorization.repositories.github.app.googleKMSKeyVersion: must be a Cloud KMS resource name"},
 		{name: "github token without reference", yaml: withGitHub("      app:\n        id: 12345\n        privateKey: {file: /secrets/github-app.pem}\n", "      token: {}\n"), want: "authorization.repositories.github.token: one of file or env is required"},
 		{name: "github api over http", yaml: withGitHub("      identity:", "      apiURL: http://github.example.com/api/v3\n      identity:"), want: "authorization.repositories.github.apiURL: must use https, or http on a loopback host"},
 		{name: "github refresh too often", yaml: withGitHub("      identity:", "      refresh: 10s\n      identity:"), want: "authorization.repositories.github.refresh: must be between 1m0s and 6h0m0s"},

@@ -156,6 +156,22 @@ Use a GitHub App installation in each organization, or a read-only token. An App
 
 A restricted organization requires at least one API call per repository per refresh. An installation typically permits about 5,000 calls per hour. Choose `refresh` to fit the repository count.
 
+### Sign GitHub App JWTs with Cloud KMS
+
+Import the GitHub App's RSA private key as a [Cloud KMS signing key](https://docs.cloud.google.com/kms/docs/importing-a-key). Select the `RSA_SIGN_PKCS1_*_SHA256` algorithm that matches the key size.
+
+The server uses [Application Default Credentials](https://docs.cloud.google.com/docs/authentication/application-default-credentials) to authenticate to Cloud KMS. Grant the server's Google Cloud identity `roles/cloudkms.signer` on that key.
+
+Under `authorization.repositories.github.app`, set `id` and `googleKMSKeyVersion`. Specify one of `privateKey` or `googleKMSKeyVersion`.
+
+```yaml
+app:
+  id: 12345
+  googleKMSKeyVersion: projects/example-project/locations/global/keyRings/github/cryptoKeys/app/cryptoKeyVersions/1
+```
+
+The server asks Cloud KMS to sign each JWT that it uses to get an installation token. It keeps the installation token in memory until shortly before it expires. If a signing request fails, the repository permission refresh follows the `maxStale` rule.
+
 ### Identity sources
 
 `file` reads a YAML mapping of lowercase email addresses to numeric GitHub user IDs. See the [identity file example](../examples/github-users.yaml). The server reads the file at startup and after a cached identity expires. Changes apply within `identityTTL`.
@@ -185,12 +201,12 @@ GitHub sign-in uses `link.github` and the callback URL `<publicURL>/link/callbac
 
 Concurrent GCS writes trigger bounded retries. If all retries fail, the link fails. The server reads the object at startup and creates it if missing. An invalid bucket or insufficient permissions stop startup.
 
-The GCS store uses Application Default Credentials and the `devstorage.read_write` scope. On Cloud Run, credentials come from the service account. For other environments, `GOOGLE_APPLICATION_CREDENTIALS` can specify a credentials file.
+The GCS store uses Application Default Credentials and the `devstorage.read_write` scope. To use a credentials file, set `GOOGLE_APPLICATION_CREDENTIALS`.
 
 The object contains personal account information. Configure the bucket with these controls.
 
 - Enforce public access prevention and uniform bucket-level access. The server sets no object ACL.
-- Grant the server's service account `roles/storage.objectUser` on the bucket. Restrict access by other identities.
+- Grant the server's Google Cloud identity `roles/storage.objectUser` on the bucket. Restrict access by other identities.
 - Permit `storage.objects.get`, `storage.objects.create`, and `storage.objects.delete` for binding updates.
 
 Choose versioning and retention policies for the deployment. Old object versions can retain removed bindings until a lifecycle rule removes them. Retention policies and object holds prevent replacements, which causes links to fail.
@@ -251,7 +267,8 @@ Secret settings accept references such as `{file: /path/to/secret}` or `{env: VA
 | `authorization.repositories.none` | Set with `authentication.none`. Required, or `github`, with `google` or `oidc`. | Every caller may read every indexed repository. |
 | `authorization.repositories.github.orgs` | Required | One or more lowercase GitHub organization names. |
 | `authorization.repositories.github.app.id` | Required with `app` | The GitHub App's numeric ID. |
-| `authorization.repositories.github.app.privateKey` | Required with `app` | A secret reference to the App's PEM private key. |
+| `authorization.repositories.github.app.privateKey` | Required when `app` has no `googleKMSKeyVersion` | A secret reference to the App's PEM private key. |
+| `authorization.repositories.github.app.googleKMSKeyVersion` | Required when `app` has no `privateKey` | A Cloud KMS resource name that ends in `/cryptoKeyVersions/<number>`. |
 | `authorization.repositories.github.token` | Required without `app` | A secret reference to a read-only token. Exactly one of `app` or `token`. |
 | `authorization.repositories.github.apiURL` | `https://api.github.com` | https, or http on a loopback host. |
 | `authorization.repositories.github.refresh` | `15m` | Between `1m` and `6h`. |

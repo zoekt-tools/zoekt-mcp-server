@@ -106,10 +106,11 @@ type GitHub struct {
 	Identity    GitHubIdentity `yaml:"identity"`
 }
 
-// GitHubApp supplies the App ID and private key used to create installation tokens.
+// GitHubApp supplies the App ID and one signing key for installation tokens.
 type GitHubApp struct {
-	ID         int64     `yaml:"id"`
-	PrivateKey SecretRef `yaml:"privateKey"`
+	ID                  int64      `yaml:"id"`
+	PrivateKey          *SecretRef `yaml:"privateKey"`
+	GoogleKMSKeyVersion string     `yaml:"googleKMSKeyVersion"`
 }
 
 // GitHubIdentity is where the GitHub account of a caller comes from.

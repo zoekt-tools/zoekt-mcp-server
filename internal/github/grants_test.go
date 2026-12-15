@@ -307,7 +307,7 @@ func TestPagination(t *testing.T) {
 			t.Parallel()
 			s := newSetup(t, gh, indexOf(names...), []string{"example-org", "example-private"}, func(c *config.GitHub) {
 				if auth == "app" {
-					c.Token, c.App = nil, &config.GitHubApp{ID: githubtest.AppID, PrivateKey: writeSecret(t, gh.AppKey)}
+					c.Token, c.App = nil, &config.GitHubApp{ID: githubtest.AppID, PrivateKey: new(writeSecret(t, gh.AppKey))}
 				}
 			})
 			if err := s.r.Refresh(t.Context()); err != nil {
@@ -326,7 +326,7 @@ func TestAppTokensAreCachedPerOrg(t *testing.T) {
 	t.Parallel()
 	gh := githubtest.Serve(t, 100, twoOrgs()...)
 	s := newSetup(t, gh, indexOf(everyIndexed...), []string{"example-org", "example-private"}, func(c *config.GitHub) {
-		c.Token, c.App = nil, &config.GitHubApp{ID: githubtest.AppID, PrivateKey: writeSecret(t, gh.AppKey)}
+		c.Token, c.App = nil, &config.GitHubApp{ID: githubtest.AppID, PrivateKey: new(writeSecret(t, gh.AppKey))}
 	})
 	for range 3 {
 		if err := s.r.Refresh(t.Context()); err != nil {
@@ -480,10 +480,10 @@ func TestNewRefresherChecksCredentials(t *testing.T) {
 	for name, edit := range map[string]func(*config.GitHub){
 		"missing token file": func(c *config.GitHub) { c.Token = &config.SecretRef{File: filepath.Join(t.TempDir(), "none")} },
 		"key that is no key": func(c *config.GitHub) {
-			c.Token, c.App = nil, &config.GitHubApp{ID: githubtest.AppID, PrivateKey: writeSecret(t, []byte("not a key"))}
+			c.Token, c.App = nil, &config.GitHubApp{ID: githubtest.AppID, PrivateKey: new(writeSecret(t, []byte("not a key")))}
 		},
 		"app and token": func(c *config.GitHub) {
-			c.App = &config.GitHubApp{ID: githubtest.AppID, PrivateKey: writeSecret(t, gh.AppKey)}
+			c.App = &config.GitHubApp{ID: githubtest.AppID, PrivateKey: new(writeSecret(t, gh.AppKey))}
 		},
 	} {
 		cfg := &config.GitHub{Orgs: []string{"example-org"}, Token: new(writeSecret(t, []byte(githubtest.Token))), APIURL: gh.URL, Refresh: time.Minute, MaxStale: time.Hour}
@@ -491,5 +491,20 @@ func TestNewRefresherChecksCredentials(t *testing.T) {
 		if _, err := github.NewRefresher(cfg, indexOf(), nil, slog.New(slog.DiscardHandler)); err == nil {
 			t.Errorf("%s: NewRefresher succeeded", name)
 		}
+	}
+}
+
+func TestNewRefresherWithGoogleKMS(t *testing.T) {
+	adc := writeSecret(t, []byte(`{"type":"authorized_user","client_id":"test-client","client_secret":"test-secret","refresh_token":"test-refresh"}`))
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", adc.File)
+	cfg := &config.GitHub{
+		App: &config.GitHubApp{
+			ID:                  githubtest.AppID,
+			GoogleKMSKeyVersion: "projects/example-project/locations/global/keyRings/github/cryptoKeys/app/cryptoKeyVersions/1",
+		},
+		APIURL: config.DefaultGitHubAPIURL,
+	}
+	if _, err := github.NewRefresher(cfg, indexOf(), nil, slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatalf("initialize with Cloud KMS and ADC: %v", err)
 	}
 }

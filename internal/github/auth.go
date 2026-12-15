@@ -2,7 +2,11 @@ package github
 
 import (
 	"context"
+	"crypto"
+	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -11,6 +15,8 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/zoekt-tools/zoekt-mcp-server/internal/config"
 )
 
 // credentials answer the Authorization header for the calls about one org.
@@ -30,9 +36,9 @@ func (token) installation() bool { return false }
 // app holds one installation token per org until shortly before it
 // expires. GitHub issues them for an hour.
 type app struct {
-	id  int64
-	key *rsa.PrivateKey
-	api *client
+	id   int64
+	sign appSigner
+	api  *client
 
 	mu     sync.Mutex
 	tokens map[string]installationToken
@@ -46,12 +52,37 @@ type installationToken struct {
 
 const tokenMargin = 5 * time.Minute
 
-func newApp(id int64, pemKey []byte, api *client) (*app, error) {
+type appSigner func(context.Context, [sha256.Size]byte) ([]byte, error)
+
+func newApp(cfg *config.GitHubApp, api *client) (*app, error) {
+	var sign appSigner
+	var err error
+	switch {
+	case cfg.PrivateKey != nil && cfg.GoogleKMSKeyVersion == "":
+		sign, err = pemSigner(*cfg.PrivateKey)
+	case cfg.PrivateKey == nil && cfg.GoogleKMSKeyVersion != "":
+		sign, err = googleKMSSigner(cfg.GoogleKMSKeyVersion)
+	default:
+		return nil, errors.New("github app: exactly one of privateKey or googleKMSKeyVersion is required")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &app{id: cfg.ID, sign: sign, api: api, tokens: map[string]installationToken{}}, nil
+}
+
+func pemSigner(ref config.SecretRef) (appSigner, error) {
+	pemKey, err := ref.Load()
+	if err != nil {
+		return nil, err
+	}
 	key, err := jwt.ParseRSAPrivateKeyFromPEM(pemKey)
 	if err != nil {
 		return nil, fmt.Errorf("github app private key: %w", err)
 	}
-	return &app{id: id, key: key, api: api, tokens: map[string]installationToken{}}, nil
+	return func(_ context.Context, digest [sha256.Size]byte) ([]byte, error) {
+		return rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
+	}, nil
 }
 
 func (*app) installation() bool { return true }
@@ -63,7 +94,7 @@ func (a *app) auth(ctx context.Context, org string) (string, error) {
 	if t.value != "" && time.Now().Add(tokenMargin).Before(t.expires) {
 		return "Bearer " + t.value, nil
 	}
-	appAuth, err := a.jwt()
+	appAuth, err := a.jwt(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -94,15 +125,20 @@ func (a *app) auth(ctx context.Context, org string) (string, error) {
 
 // jwt is the App's own credential. GitHub accepts at most ten minutes, and
 // iat is a minute early for clock drift, as GitHub recommends.
-func (a *app) jwt() (string, error) {
+func (a *app) jwt(ctx context.Context) (string, error) {
 	now := time.Now()
-	s, err := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.RegisteredClaims{
+	token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.RegisteredClaims{
 		Issuer:    strconv.FormatInt(a.id, 10),
 		IssuedAt:  jwt.NewNumericDate(now.Add(-time.Minute)),
 		ExpiresAt: jwt.NewNumericDate(now.Add(9 * time.Minute)),
-	}).SignedString(a.key)
+	})
+	input, err := token.SigningString()
 	if err != nil {
 		return "", fmt.Errorf("github app jwt: %w", err)
 	}
-	return "Bearer " + s, nil
+	signature, err := a.sign(ctx, sha256.Sum256([]byte(input)))
+	if err != nil {
+		return "", fmt.Errorf("github app jwt: %w", err)
+	}
+	return "Bearer " + input + "." + token.EncodeSegment(signature), nil
 }

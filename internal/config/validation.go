@@ -145,6 +145,8 @@ func (c *Config) validate() error {
 // digits and single hyphens, neither first nor last, at most 39 characters.
 var orgRE = regexp.MustCompile(`^[a-z0-9](-?[a-z0-9])*$`)
 
+var googleKMSKeyVersionRE = regexp.MustCompile(`^projects/[a-zA-Z0-9][a-zA-Z0-9_.:-]*/locations/[a-z0-9-]+/keyRings/[a-zA-Z0-9_-]+/cryptoKeys/[a-zA-Z0-9_-]+/cryptoKeyVersions/[1-9][0-9]*$`)
+
 func validateGitHub(p string, g *GitHub) []error {
 	var errs []error
 	add := func(format string, args ...any) {
@@ -171,7 +173,18 @@ func validateGitHub(p string, g *GitHub) []error {
 		if g.App.ID <= 0 {
 			add("%s.app.id: must be the GitHub App's numeric ID", p)
 		}
-		errs = append(errs, validateSecret(p+".app.privateKey", g.App.PrivateKey)...)
+		switch countSet(g.App.PrivateKey != nil, g.App.GoogleKMSKeyVersion != "") {
+		case 0:
+			add("%s.app: one of privateKey or googleKMSKeyVersion is required", p)
+		case 2:
+			add("%s.app: only one of privateKey or googleKMSKeyVersion may be set", p)
+		}
+		if g.App.PrivateKey != nil {
+			errs = append(errs, validateSecret(p+".app.privateKey", *g.App.PrivateKey)...)
+		}
+		if v := g.App.GoogleKMSKeyVersion; v != "" && !googleKMSKeyVersionRE.MatchString(v) {
+			add("%s.app.googleKMSKeyVersion: must be a Cloud KMS resource name with a numeric cryptoKeyVersions segment", p)
+		}
 	}
 	if g.Token != nil {
 		errs = append(errs, validateSecret(p+".token", *g.Token)...)

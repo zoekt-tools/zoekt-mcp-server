@@ -60,11 +60,7 @@ func NewRefresher(cfg *config.GitHub, idx Index, hc *http.Client, logger *slog.L
 	case cfg.App != nil && cfg.Token != nil:
 		return nil, errors.New("github: only one of app or token may be set")
 	case cfg.App != nil:
-		key, err := cfg.App.PrivateKey.Load()
-		if err != nil {
-			return nil, err
-		}
-		if r.creds, err = newApp(cfg.App.ID, key, api); err != nil {
+		if r.creds, err = newApp(cfg.App, api); err != nil {
 			return nil, err
 		}
 	case cfg.Token != nil:
