@@ -35,11 +35,18 @@ func newCache(next verifier, ttl time.Duration) *cache {
 }
 
 func (c *cache) verify(ctx context.Context, token string) (identity, error) {
+	if err := ctx.Err(); err != nil {
+		return identity{}, err
+	}
 	key := sha256.Sum256([]byte(token))
 	if id, ok := c.get(key, time.Now()); ok {
 		return id, nil
 	}
-	v, err, _ := c.group.Do(string(key[:]), func() (any, error) {
+	result := c.group.DoChan(string(key[:]), func() (any, error) {
+		// Another lookup may have filled the cache since the initial read.
+		if id, ok := c.get(key, time.Now()); ok {
+			return id, nil
+		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), verifyTimeout)
 		defer cancel()
 		id, err := c.next.verify(ctx, token)
@@ -48,8 +55,12 @@ func (c *cache) verify(ctx context.Context, token string) (identity, error) {
 		}
 		return id, err
 	})
-	id, _ := v.(identity)
-	return id, err
+	select {
+	case <-ctx.Done():
+		return identity{}, ctx.Err()
+	case res := <-result:
+		return res.Val.(identity), res.Err
+	}
 }
 
 func (c *cache) get(key [sha256.Size]byte, now time.Time) (identity, bool) {

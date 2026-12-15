@@ -93,10 +93,9 @@ func apiError(req *http.Request, resp *http.Response, body io.Reader) *APIError 
 	var parsed struct {
 		Message string `json:"message"`
 	}
-	_ = json.NewDecoder(io.LimitReader(body, 4<<10)).Decode(&parsed)
-	e := &APIError{Method: req.Method, Path: req.URL.Path, Status: resp.StatusCode, Message: parsed.Message}
-	if len(e.Message) > 200 {
-		e.Message = e.Message[:200]
+	e := &APIError{Method: req.Method, Path: req.URL.Path, Status: resp.StatusCode}
+	if err := json.NewDecoder(io.LimitReader(body, 4<<10)).Decode(&parsed); err == nil {
+		e.Message = parsed.Message[:min(len(parsed.Message), 200)]
 	}
 	switch resp.StatusCode {
 	case http.StatusTooManyRequests:

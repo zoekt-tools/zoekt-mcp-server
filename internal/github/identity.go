@@ -98,6 +98,7 @@ type CachedIdentity struct {
 
 	mu    sync.Mutex
 	users map[tools.Caller]cachedUser
+	swept time.Time
 }
 
 type cachedUser struct {
@@ -118,13 +119,13 @@ func (c *CachedIdentity) User(ctx context.Context, caller tools.Caller) (UserID,
 	}
 	now := c.now()
 	c.mu.Lock()
-	hit, ok := c.users[caller]
-	if ok && !now.Before(hit.expires) {
-		delete(c.users, caller)
-		ok = false
+	if now.Sub(c.swept) >= c.ttl {
+		maps.DeleteFunc(c.users, func(_ tools.Caller, entry cachedUser) bool { return !now.Before(entry.expires) })
+		c.swept = now
 	}
+	hit, ok := c.users[caller]
 	c.mu.Unlock()
-	if ok {
+	if ok && now.Before(hit.expires) {
 		return hit.id, nil
 	}
 	u, err := c.src.User(ctx, caller)

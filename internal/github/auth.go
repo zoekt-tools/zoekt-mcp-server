@@ -54,14 +54,14 @@ const tokenMargin = 5 * time.Minute
 
 type appSigner func(context.Context, [sha256.Size]byte) ([]byte, error)
 
-func newApp(cfg *config.GitHubApp, api *client) (*app, error) {
+func newApp(ctx context.Context, cfg *config.GitHubApp, api *client) (*app, error) {
 	var sign appSigner
 	var err error
 	switch {
 	case cfg.PrivateKey != nil && cfg.GoogleKMSKeyVersion == "":
 		sign, err = pemSigner(*cfg.PrivateKey)
 	case cfg.PrivateKey == nil && cfg.GoogleKMSKeyVersion != "":
-		sign, err = googleKMSSigner(cfg.GoogleKMSKeyVersion)
+		sign, err = googleKMSSigner(ctx, cfg.GoogleKMSKeyVersion)
 	default:
 		return nil, errors.New("github app: exactly one of privateKey or googleKMSKeyVersion is required")
 	}

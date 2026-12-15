@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -37,7 +38,8 @@ var ErrTaken = errors.New("the GitHub account is linked to another caller")
 type Store interface {
 	Lookup(ctx context.Context, issuer, subject string) (Binding, bool, error)
 	// Bind replaces the binding of b's issuer and subject. It returns
-	// ErrTaken, and changes nothing, when another caller holds b.GitHubID.
+	// ErrTaken when another caller holds b.GitHubID. Each binding requires an
+	// issuer, a subject, and a positive GitHub user ID.
 	Bind(ctx context.Context, b Binding) error
 }
 
@@ -54,16 +56,21 @@ func parseDocument(raw []byte) (document, error) {
 	if err := dec.Decode(&d); err != nil {
 		return document{}, err
 	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return document{}, fmt.Errorf("trailing content after bindings: %w", err)
+		}
+		return document{}, errors.New("unexpected content after bindings")
+	}
 	type key struct{ issuer, subject string }
 	keys := make(map[key]bool, len(d.Bindings))
 	ids := make(map[github.UserID]bool, len(d.Bindings))
 	for _, b := range d.Bindings {
+		if err := b.validate(); err != nil {
+			return document{}, err
+		}
 		k := key{b.Issuer, b.Subject}
 		switch {
-		case b.Issuer == "" || b.Subject == "":
-			return document{}, errors.New("a binding without an issuer or subject")
-		case b.GitHubID <= 0:
-			return document{}, fmt.Errorf("%s at %s: want a numeric GitHub user ID", b.Subject, b.Issuer)
 		case keys[k]:
 			return document{}, fmt.Errorf("%s at %s is bound twice", b.Subject, b.Issuer)
 		case ids[b.GitHubID]:
@@ -72,6 +79,16 @@ func parseDocument(raw []byte) (document, error) {
 		keys[k], ids[b.GitHubID] = true, true
 	}
 	return d, nil
+}
+
+func (b Binding) validate() error {
+	switch {
+	case b.Issuer == "" || b.Subject == "":
+		return errors.New("a binding without an issuer or subject")
+	case b.GitHubID <= 0:
+		return fmt.Errorf("%s at %s: want a positive GitHub user ID", b.Subject, b.Issuer)
+	}
+	return nil
 }
 
 func (d document) lookup(issuer, subject string) (Binding, bool) {
@@ -83,6 +100,9 @@ func (d document) lookup(issuer, subject string) (Binding, bool) {
 }
 
 func (d document) bind(b Binding) (document, error) {
+	if err := b.validate(); err != nil {
+		return document{}, err
+	}
 	all := slices.DeleteFunc(slices.Clone(d.Bindings), func(o Binding) bool { return o.Issuer == b.Issuer && o.Subject == b.Subject })
 	if slices.ContainsFunc(all, func(o Binding) bool { return o.GitHubID == b.GitHubID }) {
 		return document{}, ErrTaken

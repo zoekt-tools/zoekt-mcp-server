@@ -60,15 +60,15 @@ func serve(args []string, stderr io.Writer) int {
 	}
 	defer func() { _ = conn.Close() }()
 
+	ctx, stop := cli.SignalContext()
+	defer stop()
 	audit, _ := cli.NewLogger(stderr, "audit", "info")
-	srv, err := server.New(cfg, conn, logger, audit)
+	srv, err := server.New(ctx, cfg, conn, logger, audit)
 	if err != nil {
 		logger.Error("failed to start", "error", err)
 		return 1
 	}
 
-	ctx, stop := cli.SignalContext()
-	defer stop()
 	logger.Info("starting", "version", cli.Version(), "zoekt", cfg.Zoekt.Address)
 	if err := srv.Run(ctx); err != nil {
 		logger.Error("server failed", "error", err)

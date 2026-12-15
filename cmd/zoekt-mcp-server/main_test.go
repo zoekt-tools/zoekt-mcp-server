@@ -20,6 +20,27 @@ func writeConfig(t *testing.T, yaml string) string {
 	return path
 }
 
+func TestRunFailsWhenStdoutCannotBeWritten(t *testing.T) {
+	t.Parallel()
+	for _, flag := range []string{"--help", "--version"} {
+		t.Run(flag, func(t *testing.T) {
+			t.Parallel()
+			stdout, err := os.Open(os.DevNull)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = stdout.Close() })
+			var stderr bytes.Buffer
+			if code := run([]string{flag}, stdout, &stderr); code != 1 {
+				t.Errorf("exit code = %d, want 1", code)
+			}
+			if !strings.Contains(stderr.String(), "write stdout:") {
+				t.Errorf("stderr = %q, want the stdout write error", stderr.String())
+			}
+		})
+	}
+}
+
 func TestRun(t *testing.T) {
 	t.Parallel()
 	invalid := writeConfig(t, "version: 1\nzoekt: {address: 127.0.0.1:6070}\nlisten: {stdio: {}}\nauthentication: {none: {}}\nlimits: {files: 5}\n")

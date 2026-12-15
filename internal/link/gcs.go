@@ -182,9 +182,8 @@ func (s *GCSStore) refused(op string, resp *http.Response) error {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body)
-	if body.Error.Message == "" {
-		return fmt.Errorf("link store %s: %s: %s", s.name, op, resp.Status)
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body); err == nil && body.Error.Message != "" {
+		return fmt.Errorf("link store %s: %s: %s: %s", s.name, op, resp.Status, body.Error.Message)
 	}
-	return fmt.Errorf("link store %s: %s: %s: %s", s.name, op, resp.Status, body.Error.Message)
+	return fmt.Errorf("link store %s: %s: %s", s.name, op, resp.Status)
 }

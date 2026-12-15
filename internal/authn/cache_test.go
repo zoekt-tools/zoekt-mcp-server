@@ -52,8 +52,15 @@ func TestCacheSharesOneLookupForConcurrentMisses(t *testing.T) {
 		f := &fakeVerifier{lifetime: time.Hour, hold: make(chan struct{})}
 		c := newCache(f, 5*time.Minute)
 		first, cancelFirst := context.WithCancel(t.Context())
+		defer cancelFirst()
+		release := sync.OnceFunc(func() { close(f.hold) })
+		defer release()
+		firstResult := make(chan error, 1)
 		var wg sync.WaitGroup
-		wg.Go(func() { _, _ = c.verify(first, "token") })
+		wg.Go(func() {
+			_, err := c.verify(first, "token")
+			firstResult <- err
+		})
 		synctest.Wait()
 		for range 9 {
 			wg.Go(func() {
@@ -64,7 +71,16 @@ func TestCacheSharesOneLookupForConcurrentMisses(t *testing.T) {
 		}
 		synctest.Wait()
 		cancelFirst()
-		close(f.hold)
+		synctest.Wait()
+		select {
+		case err := <-firstResult:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("canceled waiter returned %v, want context.Canceled", err)
+			}
+		default:
+			t.Error("canceled waiter still blocked on the shared lookup")
+		}
+		release()
 		wg.Wait()
 		if n := f.count(); n != 1 {
 			t.Errorf("10 concurrent misses made %d lookups, want 1", n)
