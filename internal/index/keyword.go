@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/grafana/regexp"
 	"github.com/sourcegraph/zoekt/languages"
@@ -19,6 +18,7 @@ type Keyword struct {
 	rev     string
 	count   int
 	symbols bool
+	suffix  *SuffixRequest
 }
 
 // CountAll is the Count of count:all.
@@ -54,6 +54,7 @@ const (
 	aLiteral atomKind = iota
 	aRegex
 	aFilter
+	aSuffix
 )
 
 type token struct {
@@ -67,13 +68,11 @@ type token struct {
 // substrings, which is the difference from query.Parse, where they are
 // regular expressions. Every error is a QueryError.
 func ParseKeyword(text string) (Keyword, error) {
-	if !utf8.ValidString(text) {
-		return Keyword{}, queryError("query is not valid UTF-8")
-	}
-	toks, err := lex(text)
-	if err != nil {
-		return Keyword{}, err
-	}
+	k, _, err := ParseKeywordWithProvider(text, nil)
+	return k, err
+}
+
+func parseKeywordTokens(toks []token) (Keyword, error) {
 	var k Keyword
 	caseSensitive := false
 	seen := map[string]bool{}
@@ -154,7 +153,7 @@ func isSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\
 // lex splits text into words at spaces, except inside a quoted string or a
 // /regex/, and splits each word into tokens. Its depth counts the groups
 // open so far, so that a ")" with no group open stays literal text.
-func lex(text string) ([]token, error) {
+func lex(text string, provider KeywordProvider) ([]token, error) {
 	var toks []token
 	depth := 0
 	for i := 0; i < len(text); {
@@ -166,7 +165,7 @@ func lex(text string) ([]token, error) {
 		if err != nil {
 			return nil, err
 		}
-		word, err := lexWord(text[i:end], delimited, &depth)
+		word, err := lexWord(text[i:end], delimited, &depth, provider)
 		if err != nil {
 			return nil, err
 		}
@@ -255,7 +254,7 @@ func negates(w string) bool {
 	return c == '_' || c == '"' || c == '/' || c == '(' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
-func lexWord(w string, delimited bool, depth *int) ([]token, error) {
+func lexWord(w string, delimited bool, depth *int, provider KeywordProvider) ([]token, error) {
 	var toks []token
 	if negates(w) {
 		toks = append(toks, token{kind: tNot})
@@ -263,6 +262,13 @@ func lexWord(w string, delimited bool, depth *int) ([]token, error) {
 	}
 	lead := len(w) - len(strings.TrimLeft(w, "("))
 	trail := len(w) - len(strings.TrimRight(w, ")"))
+	// The ordinary lexer retains balanced parentheses on bare words.
+	// If they wrap a recognized suffix instead, reject the opt-in syntax
+	// rather than silently converting it into an ordinary literal.
+	if provider != nil && !delimited && lead > 0 && trail > 0 && lead+trail < len(w) &&
+		provider.RecognizesKeywordTerm(w[lead:len(w)-trail]) {
+		return nil, queryError("keyword suffix terms do not support groups")
+	}
 	opens, closes := lead, trail
 	if !delimited {
 		// A bare word's parentheses are its own text when they balance, so
@@ -280,7 +286,7 @@ func lexWord(w string, delimited bool, depth *int) ([]token, error) {
 	closes = min(closes, *depth)
 	core := w[opens : len(w)-closes]
 	if core != "" {
-		t, err := atom(core, delimited)
+		t, err := atom(core, delimited, provider)
 		if err != nil {
 			return nil, err
 		}
@@ -293,7 +299,7 @@ func lexWord(w string, delimited bool, depth *int) ([]token, error) {
 	return toks, nil
 }
 
-func atom(core string, delimited bool) (token, error) {
+func atom(core string, delimited bool, provider KeywordProvider) (token, error) {
 	switch core {
 	case "AND":
 		return token{kind: tAnd}, nil
@@ -307,6 +313,9 @@ func atom(core string, delimited bool) (token, error) {
 		known := false
 		for _, f := range filters {
 			known = known || f == key
+		}
+		if !known && !delimited && provider != nil && provider.RecognizesKeywordTerm(core) {
+			return token{kind: tAtom, atom: aSuffix, value: core}, nil
 		}
 		switch {
 		case known:
@@ -325,6 +334,9 @@ func atom(core string, delimited bool) (token, error) {
 			return token{}, queryError(`unknown filter %s: (supported: %s:). To search for the text, quote it, as in "%s"`,
 				key, strings.Join(filters, ":, "), strings.ReplaceAll(core, `"`, `\"`))
 		}
+	}
+	if !delimited && provider != nil && filterPrefix(core) == "" && provider.RecognizesKeywordTerm(core) {
+		return token{kind: tAtom, atom: aSuffix, value: core}, nil
 	}
 	if delimited && core[0] == '"' {
 		v, err := unquote(core)

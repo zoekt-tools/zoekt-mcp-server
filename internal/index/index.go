@@ -91,10 +91,11 @@ type Want struct {
 
 // Hits holds ranked search results, total counts, and partial-result status.
 type Hits struct {
-	Files      []File
-	FileCount  int
-	MatchCount int
-	Partial    bool
+	Files           []File
+	FileCount       int
+	MatchCount      int
+	Partial         bool
+	ProviderPartial bool
 }
 
 // File identifies a matching indexed file and its matching lines.
@@ -154,6 +155,10 @@ type Branch struct {
 // Search checks k's rev: against the repositories its repo: filters name,
 // then searches HEAD.
 func (v View) Search(ctx context.Context, k Keyword, w Want) (Hits, error) {
+	if k.suffix != nil {
+		return Hits{}, queryError("a query with keyword suffixes must use its provider")
+	}
+
 	if k.rev != "" {
 		repos, err := v.Named(ctx, k)
 		if err != nil {
@@ -330,6 +335,10 @@ func (v View) hits(ctx context.Context, q query.Q, w Want) (Hits, error) {
 	if err != nil {
 		return Hits{}, err
 	}
+	return resultHits(res), nil
+}
+
+func resultHits(res *zoekt.SearchResult) Hits {
 	h := Hits{FileCount: res.FileCount, MatchCount: res.MatchCount, Partial: partial(res.Stats)}
 	for _, f := range res.Files {
 		file := File{Repo: f.Repository, Path: f.FileName, Language: f.Language}
@@ -348,7 +357,7 @@ func (v View) hits(ctx context.Context, q query.Q, w Want) (Hits, error) {
 		}
 		h.Files = append(h.Files, file)
 	}
-	return h, nil
+	return h
 }
 
 // search is the only place a Search request is built and sent.

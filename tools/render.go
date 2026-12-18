@@ -84,9 +84,20 @@ func auditRepos(repos []string) []string {
 }
 
 func renderHits(h index.Hits, l Limits, perFile int, notes ...string) reply {
+	const coverageNote = "Search provider coverage is partial."
+	if h.ProviderPartial {
+		notes = append(notes, coverageNote)
+	}
 	if len(h.Files) == 0 {
 		if h.Partial {
-			return reply{text: "No matches before Zoekt stopped early at a time or match limit. Narrow the query.", facts: Facts{Truncated: true}}
+			text := "No matches before Zoekt stopped early at a time or match limit. Narrow the query."
+			if h.ProviderPartial {
+				text += " " + coverageNote
+			}
+			return reply{text: text, facts: Facts{Truncated: true}}
+		}
+		if h.ProviderPartial {
+			return reply{text: "No matches. " + coverageNote}
 		}
 		return reply{text: "No matches."}
 	}

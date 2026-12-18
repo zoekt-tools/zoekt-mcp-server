@@ -117,6 +117,15 @@ func AllowAll(context.Context, Caller, Tool) (Access, error) { return Access{Sco
 // ErrDenied marks a policy decision that refuses a tool call.
 var ErrDenied = errors.New("access denied")
 
+// These types are the keyword extension port. The host still owns access,
+// the Zoekt query, limits, and rendering.
+type (
+	KeywordProvider  = index.KeywordProvider
+	IndexedHEAD      = index.IndexedHEAD
+	KeywordSelection = index.KeywordSelection
+	KeywordAnchor    = index.KeywordAnchor
+)
+
 // Host is what the embedding server supplies. Identify, Policy and Audit are
 // required.
 type Host struct {
@@ -139,6 +148,10 @@ type Host struct {
 	// Limits caps what one call returns. Zero fields take their defaults, and a
 	// negative field makes Register fail.
 	Limits Limits
+
+	// KeywordProvider optionally narrows keyword_search on an authorized HEAD.
+	// Nil preserves the original query grammar, schema, and behavior.
+	KeywordProvider KeywordProvider
 }
 
 // Register adds every tool to s. zoekt is a connection to zoekt-webserver's
@@ -172,6 +185,11 @@ func Register(s *mcp.Server, zoekt grpc.ClientConnInterface, h Host) error {
 	e := &env{host: h, logger: logger, limits: limits, index: index.New(zoekt)}
 	for _, t := range catalog {
 		def := *t.def
+		if t.name == KeywordSearch && h.KeywordProvider != nil {
+			if hint := strings.TrimSpace(h.KeywordProvider.KeywordHelp()); hint != "" {
+				def.Description += "\n" + hint
+			}
+		}
 		s.AddTool(&def, e.handler(t))
 	}
 	return nil
