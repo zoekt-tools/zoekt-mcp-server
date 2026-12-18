@@ -117,13 +117,18 @@ func AllowAll(context.Context, Caller, Tool) (Access, error) { return Access{Sco
 // ErrDenied marks a policy decision that refuses a tool call.
 var ErrDenied = errors.New("access denied")
 
-// These types are the keyword extension port. The host still owns access,
-// the Zoekt query, limits, and rendering.
 type (
-	KeywordProvider  = index.KeywordProvider
-	IndexedHEAD      = index.IndexedHEAD
+	// KeywordProvider narrows an authorized keyword search without rendering results.
+	KeywordProvider = index.KeywordProvider
+
+	// IndexedHEAD identifies the exact repository and commit selected by the host.
+	IndexedHEAD = index.IndexedHEAD
+
+	// KeywordSelection supplies candidate paths and verifies the indexed source.
 	KeywordSelection = index.KeywordSelection
-	KeywordAnchor    = index.KeywordAnchor
+
+	// KeywordAnchor marks a verified source range for the host to render.
+	KeywordAnchor = index.KeywordAnchor
 )
 
 // Host is what the embedding server supplies. Identify, Policy and Audit are

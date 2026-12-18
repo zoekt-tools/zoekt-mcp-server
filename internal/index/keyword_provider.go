@@ -36,6 +36,7 @@ type KeywordProvider interface {
 	KeywordHelp() string
 }
 
+// IndexedHEAD identifies one authorized repository and its full indexed commit.
 type IndexedHEAD struct{ Repo, Revision string }
 
 // KeywordAnchor marks a half-open byte range on one line of verified content.
@@ -44,6 +45,7 @@ type KeywordAnchor struct {
 	Kind       string
 }
 
+// KeywordSelection provides candidate paths and evidence for one authorized search.
 type KeywordSelection struct {
 	Paths   []string
 	Partial bool
@@ -52,6 +54,7 @@ type KeywordSelection struct {
 	Anchors func(path string, content []byte) ([]KeywordAnchor, error)
 }
 
+// SuffixRequest binds parsed provider terms to an exact repository.
 type SuffixRequest struct {
 	Repo  string
 	Terms []string
@@ -296,7 +299,7 @@ func (v View) SearchWithProvider(ctx context.Context, k Keyword, req *SuffixRequ
 func providerMatch(content []byte, a KeywordAnchor) (Match, error) {
 	if a.Start < 0 || a.End <= a.Start || a.End > len(content) || len(a.Kind) > 32 ||
 		strings.IndexFunc(a.Kind, func(r rune) bool {
-			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' || r == '.')
+			return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '_' && r != '-' && r != '.'
 		}) >= 0 {
 		return Match{}, errors.New("invalid keyword provider anchor")
 	}

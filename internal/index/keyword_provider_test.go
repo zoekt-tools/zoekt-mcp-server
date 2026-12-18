@@ -11,6 +11,7 @@ import (
 
 	"github.com/sourcegraph/zoekt"
 	"github.com/sourcegraph/zoekt/query"
+
 	"github.com/zoekt-tools/zoekt-mcp-server/internal/index"
 )
 
