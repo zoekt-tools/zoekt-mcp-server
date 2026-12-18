@@ -3,7 +3,7 @@ module github.com/zoekt-tools/zoekt-mcp-server
 go 1.27.5
 
 require (
-	github.com/golang-jwt/jwt/v5 v5.3.1
+	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/google/jsonschema-go v0.4.3
 	github.com/grafana/regexp v0.0.0-20240607082908-2cb410fa05da
 	github.com/modelcontextprotocol/go-sdk v1.8.0
