@@ -78,6 +78,27 @@ Invalid queries, missing files, and invalid arguments produce tool errors that t
 
 [schemas/](../schemas) contains the tool definitions that MCP clients receive. The [tools package](../tools) registers them on an MCP server. See [ExampleRegister](../tools/example_test.go) for use with a custom transport and authentication.
 
+### Plugins (experimental `v1alpha1`)
+
+External HTTP+JSON sidecars configured under `plugins` add read-only tools that plug into the server's fixed scoped search cycle at named extension points.
+
+Core tool names (`keyword_search`, `read_file`, `list_files`, `list_repos`), planned SCIP core tool names (`go_to_definition`, `find_references`), and retired names (`search_code`, `find_symbol`) are reserved and rejected for plugins.
+
+At startup, the server calls `GET <endpoint>/v1alpha1/tools` and registers only the tools allowlisted in `plugins[].tools`. Each tool descriptor declares `extensionPoints`. `pre_search` is required, and `annotate` is optional. Startup fails if any configured tool is missing, duplicated, has an invalid schema, declares invalid `extensionPoints` (empty, duplicate, unknown, or missing `pre_search`), or if the sidecar redirects.
+
+| Extension point | Required | Role in host search cycle |
+| --- | --- | --- |
+| `pre_search` | Yes | Narrows candidate file paths and optional keyword query before Zoekt applies display limits. |
+| `annotate` | No | Attaches verified single-line byte-range annotations to matched files from SHA-256 digests and sizes. When omitted, the server skips fetching whole file contents from Zoekt and skips the `annotate` phase. |
+
+| Endpoint | Request | Response |
+| --- | --- | --- |
+| `GET /v1alpha1/tools` | — | `{"tools": [{"name", "title", "description", "inputSchema", "repoArg", "revisionArg", "extensionPoints": ["pre_search", "annotate"]}]}` |
+| `POST /v1alpha1/pre-search` | `{"tool", "head": {"repo", "commit"}, "arguments": {...}}` | `{"paths": [...], "query": "...", "maxFiles": 0, "partial": false, "notes": [...]}` |
+| `POST /v1alpha1/annotate` | `{"tool", "head": {"repo", "commit"}, "arguments": {...}, "files": [{"path", "sha256", "size"}]}` | `{"annotations": {"<path>": [{"start", "end", "kind"}]}}` |
+
+Every plugin tool runs through the same authentication, `authorization.tools`, repository scope, timeout, and audit pipeline as core tools. The server resolves `head` before calling `/v1alpha1/pre-search`, verifies every matched file against that repository, commit, and path set, re-verifies `HEAD` after searching, and sends only SHA-256 digests and sizes (never file bytes) to `/v1alpha1/annotate`. A `400` response with `{"userError": "..."}` surfaces as a model-correctable tool error.
+
 ## Authentication
 
 `authentication` holds exactly one of `google`, `oidc`, or `none`. `google` and `oidc` require `listen.http` and protect `/mcp` only.
@@ -286,8 +307,11 @@ Secret settings accept references such as `{file: /path/to/secret}` or `{env: VA
 | `authorization.repositories.github.identity.link.store.gcs.endpoint` | `https://storage.googleapis.com` | Only a test changes it. Any other value must be a URL on a loopback host. |
 | `authorization.tools.<tool>.allowedEmails` |  | Lowercase email addresses. |
 | `authorization.tools.<tool>.allowedDomains` |  | Lowercase domains. |
+| `plugins[].name` | Required with `plugins` | Unique identifier matching `^[a-z0-9][a-z0-9_-]{0,63}$`. |
+| `plugins[].endpoint` | Required with `plugins` | Base URL using HTTPS, or HTTP on a loopback host, with no query or fragment. |
+| `plugins[].tools` | Required with `plugins` | Non-empty allowlist of tool names matching `^[a-z][a-z0-9_]{0,63}$`, unique across plugins and not reserved. |
 
-`authorization.tools` restricts individual tools by email address or domain. Each entry must list at least one `allowedEmails` or `allowedDomains` value. A caller needs a matching email or domain. A tool with no entry permits every authenticated caller.
+`authorization.tools` restricts individual tools by email address or domain. Entries can name core tools or tools declared in `plugins[].tools`. Each entry must list at least one `allowedEmails` or `allowedDomains` value. A caller needs a matching email or domain. A tool with no entry permits every authenticated caller.
 
 Use `keyword_search` for text and symbol searches. The server rejects the replaced names `search_code` and `find_symbol`. Tool restrictions require `google` or `oidc` authentication. A refused call returns `access denied: you may not use <tool>`.
 

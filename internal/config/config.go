@@ -27,6 +27,14 @@ type Config struct {
 	Listen         Listen         `yaml:"listen"`
 	Authentication Authentication `yaml:"authentication"`
 	Authorization  Authorization  `yaml:"authorization"`
+	Plugins        []Plugin       `yaml:"plugins"`
+}
+
+// Plugin configures an external HTTP+JSON tool sidecar.
+type Plugin struct {
+	Name     string   `yaml:"name"`
+	Endpoint string   `yaml:"endpoint"`
+	Tools    []string `yaml:"tools"`
 }
 
 // Zoekt identifies the upstream search server.
