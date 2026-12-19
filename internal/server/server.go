@@ -22,6 +22,7 @@ import (
 	"github.com/zoekt-tools/zoekt-mcp-server/internal/github"
 	"github.com/zoekt-tools/zoekt-mcp-server/internal/index"
 	"github.com/zoekt-tools/zoekt-mcp-server/internal/link"
+	"github.com/zoekt-tools/zoekt-mcp-server/internal/plugin"
 	"github.com/zoekt-tools/zoekt-mcp-server/tools"
 )
 
@@ -69,6 +70,23 @@ func New(ctx context.Context, cfg *config.Config, zoekt grpc.ClientConnInterface
 			return nil, err
 		}
 	}
+	var plugins []tools.PluginTool
+	if len(cfg.Plugins) > 0 {
+		pluginClient := &http.Client{
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return errors.New("redirects are not allowed")
+			},
+		}
+		loadCtx, cancel := context.WithTimeout(ctx, providerTimeout)
+		defer cancel()
+		for _, p := range cfg.Plugins {
+			loaded, err := plugin.Load(loadCtx, p, pluginClient)
+			if err != nil {
+				return nil, err
+			}
+			plugins = append(plugins, loaded...)
+		}
+	}
 	s.authn = authn.New(cfg.Authentication, publicURL, &http.Client{Timeout: providerTimeout}, logger)
 	s.mcp = mcp.NewServer(&mcp.Implementation{Name: "zoekt-mcp-server", Version: cli.Version()}, &mcp.ServerOptions{Logger: logger})
 	err := tools.Register(s.mcp, zoekt, tools.Host{
@@ -77,7 +95,8 @@ func New(ctx context.Context, cfg *config.Config, zoekt grpc.ClientConnInterface
 		Audit: func(ctx context.Context, r tools.Record) {
 			audit.LogAttrs(ctx, slog.LevelInfo, "tool call", r.LogAttrs()...)
 		},
-		Logger: logger,
+		Logger:  logger,
+		Plugins: plugins,
 	})
 	if err != nil {
 		return nil, err

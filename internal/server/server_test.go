@@ -622,3 +622,209 @@ func freeAddr(t *testing.T) string {
 	defer func() { _ = ln.Close() }()
 	return ln.Addr().String()
 }
+
+func TestPluginToolOverHTTP(t *testing.T) {
+	t.Parallel()
+	const commit = "0123456789abcdef0123456789abcdef01234567"
+	fileContent := []byte("package backend\n\nfunc HandleAuth() {}\n")
+	authIdx := bytes.Index(fileContent, []byte("HandleAuth"))
+
+	var pluginCalls int
+	var mu sync.Mutex
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1alpha1/tools", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"tools": [
+				{
+					"name": "hidden_tool",
+					"title": "Hidden",
+					"description": "Not allowlisted.",
+					"inputSchema": {
+						"type": "object",
+						"properties": {"repo": {"type": "string"}},
+						"required": ["repo"]
+					},
+					"repoArg": "repo",
+					"extensionPoints": ["pre_search"]
+				},
+				{
+					"name": "semantic_search",
+					"title": "Semantic search",
+					"description": "Find semantically relevant files.",
+					"inputSchema": {
+						"type": "object",
+						"properties": {
+							"repo": {"type": "string"},
+							"query": {"type": "string"}
+						},
+						"required": ["repo", "query"]
+					},
+					"repoArg": "repo",
+					"extensionPoints": ["pre_search", "annotate"]
+				}
+			]
+		}`))
+	})
+	mux.HandleFunc("POST /v1alpha1/pre-search", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		pluginCalls++
+		mu.Unlock()
+		var body struct {
+			Arguments struct {
+				Query string `json:"query"`
+			} `json:"arguments"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if body.Arguments.Query == "bad" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"userError":"query is too vague"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{
+			"paths": ["auth.go"],
+			"notes": ["ranked by embeddings"]
+		}`))
+	})
+	mux.HandleFunc("POST /v1alpha1/annotate", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Files []struct {
+				Path   string `json:"path"`
+				SHA256 string `json:"sha256"`
+				Size   int    `json:"size"`
+			} `json:"files"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, "unexpected annotate payload", http.StatusBadRequest)
+			return
+		}
+		isExpectedFile := len(body.Files) == 1 && body.Files[0].Path == "auth.go" && body.Files[0].Size == len(fileContent)
+		if !isExpectedFile {
+			http.Error(w, "unexpected annotate payload", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"annotations":{"auth.go":[{"start":%d,"end":%d,"kind":"def"}]}}`, authIdx, authIdx+len("HandleAuth"))
+	})
+	sidecar := httptest.NewServer(mux)
+	t.Cleanup(sidecar.Close)
+
+	ti := authtest.ServeTokeninfo(t, clientID)
+	yaml := fmt.Sprintf(`
+version: 1
+zoekt: {address: "zoekt-webserver:6070"}
+listen:
+  http: {address: ":8080", publicURL: %q}
+authentication:
+  google:
+    clientID: %q
+    allowedDomains: [%s]
+    tokeninfoURL: %q
+authorization:
+  repositories: {none: {}}
+  tools:
+    semantic_search:
+      allowedEmails: [%s]
+plugins:
+  - name: semantic
+    endpoint: %q
+    tools: [semantic_search]
+`, publicURL, clientID, authtest.AllowedDomain, ti.URL, authtest.ValidEmail, sidecar.URL)
+
+	f := newServer(t, yaml)
+	f.zoekt.OnList = func(query.Q) (*zoekt.RepoList, error) {
+		return &zoekt.RepoList{Repos: []*zoekt.RepoListEntry{{Repository: zoekt.Repository{
+			Name:     repo,
+			Branches: []zoekt.RepositoryBranch{{Name: "HEAD", Version: commit}},
+		}}}}, nil
+	}
+	f.zoekt.OnSearch = func(query.Q, *zoekt.SearchOptions) (*zoekt.SearchResult, error) {
+		return &zoekt.SearchResult{
+			FileCount: 1,
+			Files: []zoekt.FileMatch{{
+				Repository: repo,
+				FileName:   "auth.go",
+				Version:    commit,
+				Branches:   []string{"HEAD"},
+				Content:    fileContent,
+			}},
+		}, nil
+	}
+
+	base := serveHTTP(t, f.srv.Handler())
+	cs := authtest.Connect(t, base+"/mcp", authtest.Valid)
+
+	listed, err := cs.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tl := range listed.Tools {
+		names = append(names, tl.Name)
+	}
+	if !strings.Contains(strings.Join(names, ","), "semantic_search") || strings.Contains(strings.Join(names, ","), "hidden_tool") {
+		t.Fatalf("listed tools = %v, want semantic_search and not hidden_tool", names)
+	}
+
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "semantic_search",
+		Arguments: map[string]any{"repo": repo, "query": "authentication"},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("semantic_search: %v, %v", res, err)
+	}
+	text, _ := res.Content[0].(*mcp.TextContent)
+	if !strings.Contains(text.Text, "3: func HandleAuth() {}  [def]") || !strings.Contains(text.Text, "ranked by embeddings") {
+		t.Errorf("unexpected result:\n%s", text.Text)
+	}
+
+	res, err = cs.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "semantic_search",
+		Arguments: map[string]any{"repo": repo, "query": "bad"},
+	})
+	if err != nil || !res.IsError {
+		t.Fatalf("expected userError tool error, got %v, %v", res, err)
+	}
+	if tc, _ := res.Content[0].(*mcp.TextContent); tc.Text != "query is too vague" {
+		t.Errorf("userError text = %q, want %q", tc.Text, "query is too vague")
+	}
+
+	audit := f.audit.lines(t)
+	if len(audit) != 2 || audit[0]["tool"] != "semantic_search" || audit[0]["outcome"] != "ok" || audit[1]["outcome"] != "tool_error" {
+		t.Errorf("audit = %v", audit)
+	}
+	mu.Lock()
+	calls := pluginCalls
+	mu.Unlock()
+	if calls != 2 {
+		t.Errorf("plugin /v1alpha1/pre-search count = %d, want 2", calls)
+	}
+
+	// Verify authorization.tools denies unlisted callers before calling the plugin.
+	deniedYAML := strings.Replace(yaml, authtest.ValidEmail, "someone-else@"+authtest.AllowedDomain, 1)
+	denied := newServer(t, deniedYAML)
+	deniedCS := authtest.Connect(t, serveHTTP(t, denied.srv.Handler())+"/mcp", authtest.Valid)
+	res, err = deniedCS.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "semantic_search",
+		Arguments: map[string]any{"repo": repo, "query": "authentication"},
+	})
+	if err != nil || !res.IsError {
+		t.Fatalf("denied call = %v, %v, want tool error", res, err)
+	}
+	if tc, _ := res.Content[0].(*mcp.TextContent); !strings.Contains(tc.Text, "access denied") {
+		t.Errorf("denied text = %q, want access denied", tc.Text)
+	}
+	mu.Lock()
+	afterDenyCalls := pluginCalls
+	mu.Unlock()
+	if afterDenyCalls != calls {
+		t.Errorf("denied call reached plugin sidecar (%d -> %d)", calls, afterDenyCalls)
+	}
+	if lines := denied.audit.lines(t); len(lines) != 1 || lines[0]["tool"] != "semantic_search" || lines[0]["outcome"] != "denied" {
+		t.Errorf("denied audit = %v", lines)
+	}
+}
