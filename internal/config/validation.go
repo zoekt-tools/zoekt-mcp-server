@@ -98,10 +98,13 @@ func (c *Config) validate() error {
 		}
 	}
 
+	pluginTools, pluginErrs := validatePlugins(c.Plugins)
+	errs = append(errs, pluginErrs...)
+
 	if len(c.Authorization.Tools) > 0 && a.Google == nil && a.OIDC == nil {
 		add("authorization.tools: needs google or oidc authentication, which identify callers by email")
 	}
-	known := tools.Tools()
+	known := append(tools.Tools(), pluginTools...)
 	for _, name := range slices.Sorted(maps.Keys(c.Authorization.Tools)) {
 		p := "authorization.tools." + name
 		if !slices.Contains(known, tools.Tool(name)) {
@@ -139,6 +142,72 @@ func (c *Config) validate() error {
 	}
 
 	return errors.Join(errs...)
+}
+
+var (
+	pluginNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	pluginToolRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+)
+
+func validatePlugins(plugins []Plugin) ([]tools.Tool, []error) {
+	var errs []error
+	add := func(format string, args ...any) {
+		errs = append(errs, fmt.Errorf(format, args...))
+	}
+	seenPlugins := make(map[string]bool, len(plugins))
+	seenTools := map[string]bool{}
+	var declared []tools.Tool
+	for i, pl := range plugins {
+		p := fmt.Sprintf("plugins[%d]", i)
+		switch {
+		case pl.Name == "":
+			add("%s.name: required", p)
+		case !pluginNameRE.MatchString(pl.Name):
+			add("%s.name: must match ^[a-z0-9][a-z0-9_-]{0,63}$", p)
+		case seenPlugins[pl.Name]:
+			add("%s.name: %s is listed twice", p, pl.Name)
+		default:
+			seenPlugins[pl.Name] = true
+		}
+
+		if err := checkPluginEndpoint(pl.Endpoint); err != nil {
+			add("%s.endpoint: %w", p, err)
+		}
+
+		if len(pl.Tools) == 0 {
+			add("%s.tools: at least one tool is required", p)
+			continue
+		}
+		for j, name := range pl.Tools {
+			tp := fmt.Sprintf("%s.tools[%d]", p, j)
+			switch {
+			case !pluginToolRE.MatchString(name):
+				add("%s: must match ^[a-z][a-z0-9_]{0,63}$", tp)
+			case tools.IsReserved(tools.Tool(name)):
+				add("%s: %s is a reserved tool name", tp, name)
+			case seenTools[name]:
+				add("%s: %s is listed twice", tp, name)
+			default:
+				seenTools[name] = true
+				declared = append(declared, tools.Tool(name))
+			}
+		}
+	}
+	return declared, errs
+}
+
+func checkPluginEndpoint(raw string) error {
+	if err := CheckEndpoint(raw); err != nil {
+		return err
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return err
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("must not include a query or fragment")
+	}
+	return nil
 }
 
 // orgRE is GitHub's rule for an organization name, lowercased: letters,

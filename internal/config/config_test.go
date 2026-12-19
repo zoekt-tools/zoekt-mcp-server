@@ -427,3 +427,117 @@ func TestSecretRef(t *testing.T) {
 		}
 	}
 }
+
+func TestPluginsValidation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("valid plugins and authorization.tools rule", func(t *testing.T) {
+		t.Parallel()
+		y := google + `    semantic_search:
+      allowedDomains: [example.com]
+plugins:
+  - name: semantic-1
+    endpoint: https://plugins.example.com/semantic/
+    tools: [semantic_search]
+  - name: local_helper
+    endpoint: http://127.0.0.1:9090
+    tools: [code_owners]
+`
+		cfg, err := Parse([]byte(y))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cfg.Plugins) != 2 || cfg.Plugins[0].Name != "semantic-1" || cfg.Plugins[1].Tools[0] != "code_owners" {
+			t.Fatalf("plugins = %+v", cfg.Plugins)
+		}
+		if _, ok := cfg.Authorization.Tools["semantic_search"]; !ok {
+			t.Error("authorization.tools missing semantic_search rule")
+		}
+	})
+
+	invalid := []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{
+			name: "missing name",
+			yaml: stdio + "plugins:\n  - endpoint: http://127.0.0.1:9090\n    tools: [semantic_search]\n",
+			want: "plugins[0].name: required",
+		},
+		{
+			name: "bad name",
+			yaml: stdio + "plugins:\n  - name: BadName\n    endpoint: http://127.0.0.1:9090\n    tools: [semantic_search]\n",
+			want: "plugins[0].name: must match",
+		},
+		{
+			name: "duplicate plugin name",
+			yaml: stdio + "plugins:\n  - name: sem\n    endpoint: http://127.0.0.1:9090\n    tools: [tool_a]\n  - name: sem\n    endpoint: http://127.0.0.1:9091\n    tools: [tool_b]\n",
+			want: "plugins[1].name: sem is listed twice",
+		},
+		{
+			name: "non-loopback http endpoint",
+			yaml: stdio + "plugins:\n  - name: sem\n    endpoint: http://plugins.example.com\n    tools: [semantic_search]\n",
+			want: "plugins[0].endpoint: must use https, or http on a loopback host",
+		},
+		{
+			name: "endpoint with query",
+			yaml: stdio + "plugins:\n  - name: sem\n    endpoint: https://plugins.example.com?x=1\n    tools: [semantic_search]\n",
+			want: "plugins[0].endpoint: must not include a query or fragment",
+		},
+		{
+			name: "endpoint with fragment",
+			yaml: stdio + "plugins:\n  - name: sem\n    endpoint: https://plugins.example.com#frag\n    tools: [semantic_search]\n",
+			want: "plugins[0].endpoint: must not include a query or fragment",
+		},
+		{
+			name: "empty tools",
+			yaml: stdio + "plugins:\n  - name: sem\n    endpoint: http://127.0.0.1:9090\n    tools: []\n",
+			want: "plugins[0].tools: at least one tool is required",
+		},
+		{
+			name: "bad tool name",
+			yaml: stdio + "plugins:\n  - name: sem\n    endpoint: http://127.0.0.1:9090\n    tools: [bad-tool]\n",
+			want: "plugins[0].tools[0]: must match",
+		},
+		{
+			name: "reserved core tool",
+			yaml: stdio + "plugins:\n  - name: sem\n    endpoint: http://127.0.0.1:9090\n    tools: [keyword_search]\n",
+			want: "plugins[0].tools[0]: keyword_search is a reserved tool name",
+		},
+		{
+			name: "reserved planned scip tool",
+			yaml: stdio + "plugins:\n  - name: sem\n    endpoint: http://127.0.0.1:9090\n    tools: [go_to_definition]\n",
+			want: "plugins[0].tools[0]: go_to_definition is a reserved tool name",
+		},
+		{
+			name: "reserved find_references",
+			yaml: stdio + "plugins:\n  - name: sem\n    endpoint: http://127.0.0.1:9090\n    tools: [find_references]\n",
+			want: "plugins[0].tools[0]: find_references is a reserved tool name",
+		},
+		{
+			name: "reserved deprecated tool",
+			yaml: stdio + "plugins:\n  - name: sem\n    endpoint: http://127.0.0.1:9090\n    tools: [search_code]\n",
+			want: "plugins[0].tools[0]: search_code is a reserved tool name",
+		},
+		{
+			name: "duplicate tool across plugins",
+			yaml: stdio + "plugins:\n  - name: a\n    endpoint: http://127.0.0.1:9090\n    tools: [semantic_search]\n  - name: b\n    endpoint: http://127.0.0.1:9091\n    tools: [semantic_search]\n",
+			want: "plugins[1].tools[0]: semantic_search is listed twice",
+		},
+		{
+			name: "authorization.tools undeclared plugin tool",
+			yaml: google + "    undeclared_tool:\n      allowedDomains: [example.com]\n",
+			want: "authorization.tools.undeclared_tool: unknown tool",
+		},
+	}
+	for _, tt := range invalid {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Parse([]byte(tt.yaml))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("got %v, want error containing %q", err, tt.want)
+			}
+		})
+	}
+}
