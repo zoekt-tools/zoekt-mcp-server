@@ -50,6 +50,12 @@ func (l *lockedBuffer) Write(p []byte) (int, error) {
 	return l.b.Write(p)
 }
 
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
 func (l *lockedBuffer) lines(t *testing.T) []map[string]any {
 	t.Helper()
 	l.mu.Lock()
@@ -83,7 +89,14 @@ func newServer(t *testing.T, yaml string) fixture {
 			return &zoekt.RepoList{Repos: []*zoekt.RepoListEntry{{Repository: zoekt.Repository{Name: repo}}}}, nil
 		},
 	}}
-	logger := slog.New(slog.NewJSONHandler(t.Output(), nil))
+	// SDK session goroutines may log while the test is shutting down.
+	logs := &lockedBuffer{}
+	t.Cleanup(func() {
+		if output := logs.String(); output != "" {
+			t.Logf("server logs:\n%s", output)
+		}
+	})
+	logger := slog.New(slog.NewJSONHandler(logs, nil))
 	f.srv, err = server.New(t.Context(), cfg, fakezoekt.Dial(t, f.zoekt), logger, slog.New(slog.NewJSONHandler(f.audit, nil)))
 	if err != nil {
 		t.Fatal(err)

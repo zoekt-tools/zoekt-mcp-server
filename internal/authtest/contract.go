@@ -22,9 +22,10 @@ import (
 func CheckGoogle(t *testing.T, base, publicURL string, ti *Tokeninfo) {
 	t.Helper()
 	endpoint := base + "/mcp"
-	challenge := `Bearer resource_metadata="` + publicURL + `/.well-known/oauth-protected-resource", scope="email"`
+	challengeParams := `resource_metadata="` + publicURL + `/.well-known/oauth-protected-resource", scope="email"`
 
 	t.Run("no token is 401 with the metadata challenge", func(t *testing.T) {
+		challenge := "Bearer " + challengeParams
 		resp := Post(t, endpoint, "")
 		if resp.Status != http.StatusUnauthorized {
 			t.Errorf("status = %d, want 401", resp.Status)
@@ -91,6 +92,7 @@ func CheckGoogle(t *testing.T, base, publicURL string, ti *Tokeninfo) {
 	})
 
 	t.Run("refused tokens are 401", func(t *testing.T) {
+		challenge := `Bearer error="invalid_token", ` + challengeParams
 		for _, token := range []string{OtherClient, Unverified, Expired, NoEmailScope, Revoked} {
 			resp := Post(t, endpoint, token)
 			if resp.Status != http.StatusUnauthorized || !strings.HasPrefix(resp.Body, "invalid token") {
