@@ -32,8 +32,9 @@ type tool struct {
 // call is everything a tool body may use. index is bound to the caller's
 // Scope, and a body has no other way to reach Zoekt.
 type call struct {
-	index  index.View
-	limits Limits
+	index           index.View
+	limits          Limits
+	keywordProvider KeywordProvider
 }
 
 type reply struct {
@@ -145,7 +146,7 @@ func (e *env) serve(ctx context.Context, t tool, req *mcp.CallToolRequest, rec *
 
 	ctx, cancel := context.WithTimeout(ctx, e.limits.Timeout)
 	defer cancel()
-	r, err := t.run(ctx, call{index: e.index.View(access.Scope.s), limits: e.limits}, req.Params.Arguments)
+	r, err := t.run(ctx, call{index: e.index.View(access.Scope.s), limits: e.limits, keywordProvider: e.host.KeywordProvider}, req.Params.Arguments)
 	if err != nil {
 		if msg, ok := fixableMessage(err); ok {
 			rec.Outcome = ToolError

@@ -21,7 +21,7 @@ func keywordSearch(ctx context.Context, c call, in keywordSearchIn) (reply, erro
 	if strings.TrimSpace(in.Query) == "" {
 		return reply{}, fixable("query is empty")
 	}
-	k, err := index.ParseKeyword(in.Query)
+	k, suffix, err := index.ParseKeywordWithProvider(in.Query, c.keywordProvider)
 	if err != nil {
 		return reply{}, err
 	}
@@ -32,11 +32,16 @@ func keywordSearch(ctx context.Context, c call, in keywordSearchIn) (reply, erro
 		w = index.Want{Files: n, Matches: n}
 		perFile = n
 	}
-	hits, err := c.index.Search(ctx, k, w)
+	var hits index.Hits
+	if suffix == nil {
+		hits, err = c.index.Search(ctx, k, w)
+	} else {
+		hits, err = c.index.SearchWithProvider(ctx, k, suffix, c.keywordProvider, w)
+	}
 	if err != nil {
 		return reply{}, err
 	}
-	if !k.Symbols() {
+	if suffix != nil || !k.Symbols() {
 		return renderHits(hits, c.limits, perFile), nil
 	}
 	// Zoekt answers a symbol query with nothing both when no symbol matches

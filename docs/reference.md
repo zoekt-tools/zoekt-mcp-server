@@ -78,6 +78,12 @@ Invalid queries, missing files, and invalid arguments produce tool errors that t
 
 [schemas/](../schemas) contains the tool definitions that MCP clients receive. The [tools package](../tools) registers them on an MCP server. See [ExampleRegister](../tools/example_test.go) for use with a custom transport and authentication.
 
+## Keyword search providers for embedders
+
+An embedding application can set `tools.Host.KeywordProvider` when it calls `tools.Register`. This extends the existing `keyword_search` tool rather than registering another tool. The standalone command does not install a provider, and ordinary keyword queries retain the same grammar.
+
+A provider can recognize unquoted trailing terms on a query with one exact, anchored `repo:` filter and no explicit Boolean grouping or negation. Recognition must not read repository data. Once the tool has authorized the repository and checked its indexed HEAD, the provider supplies candidate paths and can verify the indexed bytes and return anchor ranges. The host applies the path set and repository scope within the Zoekt query before limiting results. It renders snippets from the indexed bytes, not provider-supplied text. Use a consistent, immutable serving generation for the provider and Zoekt; separate List and Search calls do not make a generation switch atomic.
+
 ## Authentication
 
 `authentication` holds exactly one of `google`, `oidc`, or `none`. `google` and `oidc` require `listen.http` and protect `/mcp` only.
