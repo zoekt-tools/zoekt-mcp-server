@@ -139,6 +139,10 @@ type Host struct {
 	// Limits caps what one call returns. Zero fields take their defaults, and a
 	// negative field makes Register fail.
 	Limits Limits
+
+	// Plugins are additional read-only tools extending the host's scoped search
+	// cycle via PreSearch and optional Annotate extension points.
+	Plugins []PluginTool
 }
 
 // Register adds every tool to s. zoekt is a connection to zoekt-webserver's
@@ -162,6 +166,10 @@ func Register(s *mcp.Server, zoekt grpc.ClientConnInterface, h Host) error {
 	if err != nil {
 		missing = append(missing, err)
 	}
+	plugins, err := buildPluginTools(h.Plugins)
+	if err != nil {
+		missing = append(missing, err)
+	}
 	if err := errors.Join(missing...); err != nil {
 		return err
 	}
@@ -171,6 +179,10 @@ func Register(s *mcp.Server, zoekt grpc.ClientConnInterface, h Host) error {
 	}
 	e := &env{host: h, logger: logger, limits: limits, index: index.New(zoekt)}
 	for _, t := range catalog {
+		def := *t.def
+		s.AddTool(&def, e.handler(t))
+	}
+	for _, t := range plugins {
 		def := *t.def
 		s.AddTool(&def, e.handler(t))
 	}

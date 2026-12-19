@@ -86,9 +86,12 @@ func auditRepos(repos []string) []string {
 func renderHits(h index.Hits, l Limits, perFile int, notes ...string) reply {
 	if len(h.Files) == 0 {
 		if h.Partial {
-			return reply{text: "No matches before Zoekt stopped early at a time or match limit. Narrow the query.", facts: Facts{Truncated: true}}
+			return reply{
+				text:  join("No matches before Zoekt stopped early at a time or match limit. Narrow the query.", strings.Join(notes, "\n")),
+				facts: Facts{Truncated: true},
+			}
 		}
-		return reply{text: "No matches."}
+		return reply{text: join("No matches.", strings.Join(notes, "\n"))}
 	}
 	body := newBudget(l)
 	var shown []string

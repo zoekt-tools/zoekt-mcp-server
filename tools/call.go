@@ -51,6 +51,17 @@ func fixable(format string, args ...any) error {
 	return &userError{msg: fmt.Sprintf(format, args...)}
 }
 
+const maxUserErrorBytes = 512
+
+// UserError returns a model-fixable tool error whose message is shown to the caller.
+func UserError(msg string) error {
+	msg = sanitizeLine(msg, maxUserErrorBytes)
+	if msg == "" {
+		msg = "invalid arguments"
+	}
+	return &userError{msg: msg}
+}
+
 // define derives the input schema and the argument decoder from In, so the
 // two cannot disagree. It panics on a struct the schema inference rejects,
 // which every test catches.
