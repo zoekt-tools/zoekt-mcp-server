@@ -10,41 +10,30 @@ linters:
 
     # Existing code still violates these. Each one leaves this list together
     # with its fixes.
-    - canonicalheader
     - cyclop
     - depguard
-    - embeddedstructfieldcheck
     - err113
-    - errchkjson
-    - exhaustive
     - exhaustruct_v5
-    - forcetypeassert
-    - funcorder
     - funlen
     - gochecknoglobals
     - gocognit
     - goconst
     - gocyclo
-    - gosmopolitan
-    - intrange
     - ireturn
     - lll
     - maintidx
     - mnd
-    - nilnil
     - nlreturn
     - noinlineerr
-    - nonamedreturns
-    - prealloc
-    - tagalign
     - tagliatelle
-    - testableexamples
     - testpackage
     - varnamelen
     - wrapcheck
     - wsl_v5
 
   settings:
+    exhaustive:
+      default-signifies-exhaustive: true
     nolintlint:
       require-explanation: true
       require-specific: true

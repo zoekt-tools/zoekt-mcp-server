@@ -157,22 +157,6 @@ func (i *Issuer) Sign(tb testing.TB, method jwt.SigningMethod, claims jwt.MapCla
 	return s
 }
 
-func (i *Issuer) sign(method jwt.SigningMethod, claims jwt.MapClaims) (string, error) {
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	t := jwt.NewWithClaims(method, claims)
-	var key any
-	switch method {
-	case jwt.SigningMethodRS256:
-		t.Header["kid"], key = i.rsaKID, i.rsa
-	case jwt.SigningMethodES256:
-		t.Header["kid"], key = "ec-1", i.ec
-	default:
-		return "", fmt.Errorf("the issuer has no %s key", method.Alg())
-	}
-	return t.SignedString(key)
-}
-
 // Forge makes the classic forgeries of a token for claims: alg none, and
 // HS256 keyed with the issuer's public RSA key, which a verifier that takes
 // the algorithm from the token accepts.
@@ -227,7 +211,29 @@ func (i *Issuer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(doc)
+	writeJSON(w, doc)
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		panic(http.ErrAbortHandler)
+	}
+}
+
+func (i *Issuer) sign(method jwt.SigningMethod, claims jwt.MapClaims) (string, error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	t := jwt.NewWithClaims(method, claims)
+	var key any
+	switch method {
+	case jwt.SigningMethodRS256:
+		t.Header["kid"], key = i.rsaKID, i.rsa
+	case jwt.SigningMethodES256:
+		t.Header["kid"], key = "ec-1", i.ec
+	default:
+		return "", fmt.Errorf("the issuer has no %s key", method.Alg())
+	}
+	return t.SignedString(key)
 }
 
 func (i *Issuer) keySet() any {
@@ -277,7 +283,7 @@ func (i *Issuer) token(w http.ResponseWriter, r *http.Request) {
 	tokenError := func(status int, code string) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
+		writeJSON(w, map[string]string{"error": code})
 	}
 	if r.Method != http.MethodPost || r.ParseForm() != nil || r.PostForm.Get("grant_type") != "authorization_code" {
 		tokenError(http.StatusBadRequest, "invalid_request")
@@ -326,7 +332,7 @@ func (i *Issuer) token(w http.ResponseWriter, r *http.Request) {
 	i.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": 3600, "id_token": idToken})
+	writeJSON(w, map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": 3600, "id_token": idToken})
 }
 
 func randomString(prefix string) string {

@@ -64,6 +64,7 @@ func newVerifier(issuer string, aliases []string, discovery, jwksURL, audience s
 
 type oidcClaims struct {
 	jwt.RegisteredClaims
+
 	Email string `json:"email"`
 	// EmailVerified is a JSON boolean, or the string "true" from identity
 	// providers that send it that way.
@@ -203,7 +204,8 @@ func (s *keySet) refresh(ctx context.Context) ([]signingKey, error) {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case res := <-result:
-		return res.Val.([]signingKey), res.Err
+		keys, _ := res.Val.([]signingKey)
+		return keys, res.Err
 	}
 }
 

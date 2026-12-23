@@ -185,25 +185,6 @@ var (
 	_ tools.Annotator   = (*httpClient)(nil)
 )
 
-func (c *httpClient) discoverTools(ctx context.Context) (toolsResponse, error) {
-	body, status, err := c.do(ctx, httpRequest{
-		method:   http.MethodGet,
-		path:     "/v1alpha1/tools",
-		maxBytes: maxToolsResponseBytes,
-	})
-	if err != nil {
-		return toolsResponse{}, err
-	}
-	if status != http.StatusOK {
-		return toolsResponse{}, fmt.Errorf("unexpected status %d", status)
-	}
-	var resp toolsResponse
-	if err := decodeStrict(body, &resp); err != nil {
-		return toolsResponse{}, err
-	}
-	return resp, nil
-}
-
 func (c *httpClient) PreSearch(ctx context.Context, req tools.PreSearchRequest) (tools.PreSearchResult, error) {
 	var resp preSearchResponse
 	err := c.postJSON(ctx, rpcCall{
@@ -257,6 +238,25 @@ func (c *httpClient) Annotate(ctx context.Context, req tools.AnnotateRequest) (m
 		out[path] = annotations
 	}
 	return out, nil
+}
+
+func (c *httpClient) discoverTools(ctx context.Context) (toolsResponse, error) {
+	body, status, err := c.do(ctx, httpRequest{
+		method:   http.MethodGet,
+		path:     "/v1alpha1/tools",
+		maxBytes: maxToolsResponseBytes,
+	})
+	if err != nil {
+		return toolsResponse{}, err
+	}
+	if status != http.StatusOK {
+		return toolsResponse{}, fmt.Errorf("unexpected status %d", status)
+	}
+	var resp toolsResponse
+	if err := decodeStrict(body, &resp); err != nil {
+		return toolsResponse{}, err
+	}
+	return resp, nil
 }
 
 func (c *httpClient) postJSON(ctx context.Context, call rpcCall, dst any) error {

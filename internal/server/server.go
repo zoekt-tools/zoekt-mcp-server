@@ -104,61 +104,6 @@ func New(ctx context.Context, cfg *config.Config, zoekt grpc.ClientConnInterface
 	return s, nil
 }
 
-func (s *Server) github(ctx context.Context, g *config.GitHub, publicURL string) (*access.GitHub, error) {
-	gh := &access.GitHub{}
-	var identity github.Identity
-	var err error
-	switch id := g.Identity; {
-	case id.File != nil && id.Link == nil:
-		identity, err = github.NewFileIdentity(id.File.Path)
-	case id.Link != nil && id.File == nil:
-		s.link, err = s.newLink(ctx, g, publicURL)
-		if err == nil {
-			identity, gh.LinkURL = s.link, s.link.URL()
-		}
-	default:
-		err = errors.New("authorization.repositories.github.identity: exactly one of file or link is required")
-	}
-	if err != nil {
-		return nil, err
-	}
-	s.grants, err = github.NewRefresher(ctx, g, s.zoekt.View(index.All()), nil, s.logger)
-	if err != nil {
-		return nil, err
-	}
-	gh.Identity, gh.Grants = github.Cached(identity, g.IdentityTTL), s.grants
-	return gh, nil
-}
-
-func (s *Server) newLink(ctx context.Context, g *config.GitHub, publicURL string) (*link.Link, error) {
-	l := g.Identity.Link
-	secret, err := l.OIDC.ClientSecret.Load()
-	if err != nil {
-		return nil, err
-	}
-	hc := &http.Client{Timeout: providerTimeout}
-	provider, err := authn.NewProvider(s.cfg.Authentication, l.OIDC.ClientID, secret, hc, s.logger)
-	if err != nil {
-		return nil, err
-	}
-	ua, err := github.NewUserAuth(g, hc, s.logger)
-	if err != nil {
-		return nil, err
-	}
-	var store link.Store
-	if g := l.Store.GCS; g != nil {
-		ctx, cancel := context.WithTimeout(ctx, storeTimeout)
-		defer cancel()
-		store, err = link.NewGCSStore(ctx, g.Endpoint, g.Bucket, g.Object)
-	} else {
-		store, err = link.NewFileStore(l.Store.File.Path)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return link.New(publicURL, provider, ua, store, s.logger), nil
-}
-
 // Handler builds the HTTP routes for MCP, account linking, and health checks.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -175,17 +120,6 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /readyz", s.ready)
 	return mux
-}
-
-func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), readyTimeout)
-	defer cancel()
-	if err := s.zoekt.Ping(ctx); err != nil {
-		s.logger.WarnContext(ctx, "not ready", "error", err)
-		http.Error(w, "zoekt is unreachable", http.StatusServiceUnavailable)
-		return
-	}
-	_, _ = io.WriteString(w, "ok\n")
 }
 
 // Run serves until ctx ends. With repositories.github, it refreshes the
@@ -241,4 +175,70 @@ func (s *Server) Run(ctx context.Context) error {
 		return errors.Join(shutdownErr, err)
 	}
 	return shutdownErr
+}
+
+func (s *Server) github(ctx context.Context, g *config.GitHub, publicURL string) (*access.GitHub, error) {
+	gh := &access.GitHub{}
+	var identity github.Identity
+	var err error
+	switch id := g.Identity; {
+	case id.File != nil && id.Link == nil:
+		identity, err = github.NewFileIdentity(id.File.Path)
+	case id.Link != nil && id.File == nil:
+		s.link, err = s.newLink(ctx, g, publicURL)
+		if err == nil {
+			identity, gh.LinkURL = s.link, s.link.URL()
+		}
+	default:
+		err = errors.New("authorization.repositories.github.identity: exactly one of file or link is required")
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.grants, err = github.NewRefresher(ctx, g, s.zoekt.View(index.All()), nil, s.logger)
+	if err != nil {
+		return nil, err
+	}
+	gh.Identity, gh.Grants = github.Cached(identity, g.IdentityTTL), s.grants
+	return gh, nil
+}
+
+func (s *Server) newLink(ctx context.Context, g *config.GitHub, publicURL string) (*link.Link, error) {
+	l := g.Identity.Link
+	secret, err := l.OIDC.ClientSecret.Load()
+	if err != nil {
+		return nil, err
+	}
+	hc := &http.Client{Timeout: providerTimeout}
+	provider, err := authn.NewProvider(s.cfg.Authentication, l.OIDC.ClientID, secret, hc, s.logger)
+	if err != nil {
+		return nil, err
+	}
+	ua, err := github.NewUserAuth(g, hc, s.logger)
+	if err != nil {
+		return nil, err
+	}
+	var store link.Store
+	if g := l.Store.GCS; g != nil {
+		ctx, cancel := context.WithTimeout(ctx, storeTimeout)
+		defer cancel()
+		store, err = link.NewGCSStore(ctx, g.Endpoint, g.Bucket, g.Object)
+	} else {
+		store, err = link.NewFileStore(l.Store.File.Path)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return link.New(publicURL, provider, ua, store, s.logger), nil
+}
+
+func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), readyTimeout)
+	defer cancel()
+	if err := s.zoekt.Ping(ctx); err != nil {
+		s.logger.WarnContext(ctx, "not ready", "error", err)
+		http.Error(w, "zoekt is unreachable", http.StatusServiceUnavailable)
+		return
+	}
+	_, _ = io.WriteString(w, "ok\n")
 }

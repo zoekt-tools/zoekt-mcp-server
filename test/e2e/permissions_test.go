@@ -21,7 +21,7 @@ import (
 const aliceID = 101
 
 // githubName splits a Zoekt name such as github.com/org/name.
-func githubName(repo string) (owner, name string, ok bool) {
+func githubName(repo string) (string, string, bool) {
 	rest, ok := strings.CutPrefix(repo, "github.com/")
 	owner, name, found := strings.Cut(rest, "/")
 	return owner, name, ok && found && owner != "" && name != "" && !strings.Contains(name, "/")

@@ -126,12 +126,6 @@ func (s *Server) Requests() []Request {
 	return append([]Request(nil), s.requests...)
 }
 
-func (s *Server) put(key string, data []byte) int64 {
-	s.generation++
-	s.objects[key] = object{data: append([]byte(nil), data...), generation: s.generation}
-	return s.generation
-}
-
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/token" {
 		s.token(w, r)
@@ -142,6 +136,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.requests = append(s.requests, Request{Method: r.Method, URL: r.URL, Status: rec.status})
+}
+
+func (s *Server) put(key string, data []byte) int64 {
+	s.generation++
+	s.objects[key] = object{data: append([]byte(nil), data...), generation: s.generation}
+	return s.generation
 }
 
 func (s *Server) storage(w http.ResponseWriter, r *http.Request) {
@@ -256,7 +256,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, bucket, name str
 	}
 	gen := s.put(key, data)
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]string{"bucket": bucket, "name": name, "generation": strconv.FormatInt(gen, 10)})
+	writeJSON(w, map[string]string{"bucket": bucket, "name": name, "generation": strconv.FormatInt(gen, 10)})
 }
 
 func (s *Server) token(w http.ResponseWriter, r *http.Request) {
@@ -265,17 +265,24 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"access_token": Token, "token_type": "Bearer", "expires_in": 3600})
+	writeJSON(w, map[string]any{"access_token": Token, "token_type": "Bearer", "expires_in": 3600})
 }
 
 func fail(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": status, "message": msg}})
+	writeJSON(w, map[string]any{"error": map[string]any{"code": status, "message": msg}})
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		panic(http.ErrAbortHandler)
+	}
 }
 
 type recorder struct {
 	http.ResponseWriter
+
 	status int
 }
 

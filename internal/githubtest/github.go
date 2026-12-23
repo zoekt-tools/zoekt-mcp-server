@@ -48,6 +48,7 @@ type User struct {
 // Collaborator specifies repository access for a test user.
 type Collaborator struct {
 	User
+
 	Pull bool
 	// Role is what GitHub sends as role_name. Only Pull decides read access.
 	Role string
@@ -297,7 +298,7 @@ func (s *Server) accessToken(w http.ResponseWriter, r *http.Request, id string) 
 		s.tokens[token] = installationToken{org: org, expires: expires}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(map[string]any{"token": token, "expires_at": expires.UTC().Format(time.RFC3339)})
+		encodeJSON(w, map[string]any{"token": token, "expires_at": expires.UTC().Format(time.RFC3339)})
 		return
 	}
 	fail(w, http.StatusNotFound, "Not Found")
@@ -437,13 +438,19 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request, n int) (span, bool
 
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(v)
+	encodeJSON(w, v)
+}
+
+func encodeJSON(w http.ResponseWriter, v any) {
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		panic(http.ErrAbortHandler)
+	}
 }
 
 func fail(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"message": msg})
+	encodeJSON(w, map[string]string{"message": msg})
 }
 
 func (s *Server) authorizeUser(w http.ResponseWriter, r *http.Request) {

@@ -165,7 +165,9 @@ func TestOIDCTrustsADiscoveredKeySetOnlyOverHTTPS(t *testing.T) {
 		iss := authtest.NewIssuer(t, "https://idp.example.com")
 		discovery := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/.well-known/openid-configuration" {
-				_ = json.NewEncoder(w).Encode(map[string]string{"issuer": iss.URL, "jwks_uri": jwksURI})
+				if err := json.NewEncoder(w).Encode(map[string]string{"issuer": iss.URL, "jwks_uri": jwksURI}); err != nil {
+					t.Error(err)
+				}
 				return
 			}
 			iss.ServeHTTP(w, r)

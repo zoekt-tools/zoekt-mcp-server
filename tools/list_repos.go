@@ -10,7 +10,7 @@ const listReposDescription = `List the repositories you can search whose names c
 query is plain text, not a pattern. An empty query lists every repository.`
 
 type listReposIn struct {
-	Query string `json:"query" jsonschema:"Text that the repository name contains, such as org/api. Empty for every repository."`
+	Query string `json:"query"           jsonschema:"Text that the repository name contains, such as org/api. Empty for every repository."`
 	Limit int    `json:"limit,omitempty" jsonschema:"Repositories to show. Default 50. The server caps it."`
 }
 

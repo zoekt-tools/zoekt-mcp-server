@@ -40,9 +40,9 @@ func (l *lockedBuffer) String() string {
 	return l.b.String()
 }
 
-func env(t *testing.T) (addr, binary string) {
+func env(t *testing.T) (string, string) {
 	t.Helper()
-	addr, binary = os.Getenv("ZOEKT_ADDR"), os.Getenv("E2E_BINARY")
+	addr, binary := os.Getenv("ZOEKT_ADDR"), os.Getenv("E2E_BINARY")
 	if addr == "" || binary == "" {
 		t.Skip("set ZOEKT_ADDR and E2E_BINARY, or run test/e2e/local.sh")
 	}
@@ -88,8 +88,9 @@ func (z zoektDirect) repos(t *testing.T) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var names []string
-	for _, e := range zoekt.RepoListFromProto(resp).Repos {
+	repos := zoekt.RepoListFromProto(resp).Repos
+	names := make([]string, 0, len(repos))
+	for _, e := range repos {
 		names = append(names, e.Repository.Name)
 	}
 	slices.Sort(names)
@@ -145,14 +146,14 @@ func text(t *testing.T, cs *mcp.ClientSession, tool string, args map[string]any)
 
 // checkTools returns the term and the path it read, which no audit line may
 // carry.
-func checkTools(t *testing.T, cs *mcp.ClientSession, direct zoektDirect) (term, path string) {
+func checkTools(t *testing.T, cs *mcp.ClientSession, direct zoektDirect) (string, string) {
 	t.Helper()
 	allRepos := direct.repos(t)
 	repo := os.Getenv("E2E_REPO")
 	if repo == "" {
 		repo = allRepos[0]
 	}
-	term = os.Getenv("E2E_TERM")
+	term := os.Getenv("E2E_TERM")
 	if term == "" {
 		term = "func|class|def|package"
 	}
@@ -176,6 +177,7 @@ func checkTools(t *testing.T, cs *mcp.ClientSession, direct zoektDirect) (term, 
 		t.Fatalf("Zoekt finds nothing for %q; pick E2E_REPO and E2E_TERM that match", q)
 	}
 	checkFileCount(t, found, oracle.FileCount)
+	path := ""
 	for l := range strings.SplitSeq(found, "\n") {
 		if rest, ok := strings.CutPrefix(l, repo+" "); ok && path == "" {
 			path = rest
@@ -192,7 +194,7 @@ func checkTools(t *testing.T, cs *mcp.ClientSession, direct zoektDirect) (term, 
 		t.Fatalf("Zoekt has %d files for %s %s", len(whole.Files), repo, path)
 	}
 	lines := strings.Split(string(whole.Files[0].Content), "\n")
-	for i := 0; i < min(20, len(lines)-1); i++ {
+	for i := range min(20, len(lines)-1) {
 		if want := fmt.Sprintf("\n%d: %s\n", i+1, strings.TrimSuffix(lines[i], "\r")); !strings.Contains(read+"\n", want) {
 			t.Errorf("read_file line %d is not Zoekt's %q", i+1, lines[i])
 		}

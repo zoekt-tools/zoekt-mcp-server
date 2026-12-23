@@ -171,6 +171,7 @@ func (r *Refresher) refreshOrg(ctx context.Context, org string) (orgGrants, erro
 	for i, name := range names {
 		type collaborator struct {
 			ghUser
+
 			Permissions struct {
 				Pull bool `json:"pull"`
 			} `json:"permissions"`
@@ -196,8 +197,11 @@ func (r *Refresher) refreshOrg(ctx context.Context, org string) (orgGrants, erro
 // Zoekt's exact name, and the GitHub full name of each. A repository that
 // GitHub created after Zoekt indexed one of that name is left out, because
 // the index holds an older repository's code.
-func (r *Refresher) readable(ctx context.Context, org, auth string) (names, full []string, err error) {
-	var listed []ghRepo
+func (r *Refresher) readable(ctx context.Context, org, auth string) ([]string, []string, error) {
+	var (
+		listed []ghRepo
+		err    error
+	)
 	if r.creds.installation() {
 		listed, err = list(ctx, r.api, auth, "/installation/repositories", nil, func(raw json.RawMessage) ([]ghRepo, error) {
 			var page struct {
@@ -225,6 +229,7 @@ func (r *Refresher) readable(ctx context.Context, org, auth string) (names, full
 	if err != nil {
 		return nil, nil, err
 	}
+	var names, full []string
 	for _, ir := range indexed {
 		if len(ir.Name) <= len(prefix) || !strings.EqualFold(ir.Name[:len(prefix)], prefix) || strings.Contains(ir.Name[len(prefix):], "/") {
 			continue

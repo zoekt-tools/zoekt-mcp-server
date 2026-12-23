@@ -230,7 +230,7 @@ func TestGitHubLinkGCSStore(t *testing.T) {
 			t.Errorf("bucket %q: got %v, want a naming error", bad, err)
 		}
 	}
-	for _, ok := range []string{"links/github-links.json", "a", "日本語.json", strings.Repeat("a", 1024)} {
+	for _, ok := range []string{"links/github-links.json", "a", "ünï.json", strings.Repeat("a", 1024)} {
 		if _, err := Parse([]byte(gcs(fmt.Sprintf("{gcs: {bucket: zoekt-mcp-links, object: %q}}", ok)))); err != nil {
 			t.Errorf("object %q: %v", ok, err)
 		}

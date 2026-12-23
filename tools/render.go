@@ -134,8 +134,8 @@ type shownLine struct {
 	kind  string
 }
 
-func fileBlock(f index.File, l Limits, perFile int) (block []string, hidden bool) {
-	block = []string{f.Repo + " " + f.Path}
+func fileBlock(f index.File, l Limits, perFile int) ([]string, bool) {
+	block := []string{f.Repo + " " + f.Path}
 	if len(f.Matches) == 0 {
 		if f.NameMatch {
 			block = append(block, "(the path matches)")

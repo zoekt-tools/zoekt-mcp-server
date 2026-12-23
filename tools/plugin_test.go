@@ -41,7 +41,7 @@ func (s *stubPlugin) PreSearch(ctx context.Context, req tools.PreSearchRequest) 
 func (s *stubPlugin) Annotate(ctx context.Context, req tools.AnnotateRequest) (map[string][]tools.Annotation, error) {
 	s.annotates.Add(1)
 	if s.onAnnotate == nil {
-		return nil, nil
+		return map[string][]tools.Annotation{}, nil
 	}
 	return s.onAnnotate(ctx, req)
 }

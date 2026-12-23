@@ -68,7 +68,7 @@ func CheckGoogle(t *testing.T, base, publicURL string, ti *Tokeninfo) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var names []string
+		names := make([]string, 0, len(listed.Tools))
 		for _, tool := range listed.Tools {
 			names = append(names, tool.Name)
 		}
