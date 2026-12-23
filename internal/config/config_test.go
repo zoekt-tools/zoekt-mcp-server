@@ -1,4 +1,4 @@
-package config
+package config_test
 
 import (
 	"fmt"
@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/zoekt-tools/zoekt-mcp-server/internal/config"
 )
 
 const stdio = `
@@ -56,7 +58,7 @@ const githubKMSKeyVersion = "projects/example-project/locations/global/keyRings/
 
 func TestGitHubAppWithGoogleKMS(t *testing.T) {
 	t.Parallel()
-	cfg, err := Parse([]byte(withGitHub("privateKey: {file: /secrets/github-app.pem}", "googleKMSKeyVersion: "+githubKMSKeyVersion)))
+	cfg, err := config.Parse([]byte(withGitHub("privateKey: {file: /secrets/github-app.pem}", "googleKMSKeyVersion: "+githubKMSKeyVersion)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +81,7 @@ func withGitHub(edit ...string) string {
 
 func TestLoadExample(t *testing.T) {
 	t.Parallel()
-	cfg, err := Load("../../examples/local.yaml")
+	cfg, err := config.Load("../../examples/local.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,15 +92,15 @@ func TestLoadExample(t *testing.T) {
 		t.Error("an absent authorization section must mean repositories none")
 	}
 
-	cfg, err = Load("../../examples/google.yaml")
+	cfg, err = config.Load("../../examples/google.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if g := cfg.Authentication.Google; cfg.Listen.HTTP == nil || g == nil || g.TokeninfoURL != DefaultTokeninfoURL {
+	if g := cfg.Authentication.Google; cfg.Listen.HTTP == nil || g == nil || g.TokeninfoURL != config.DefaultTokeninfoURL {
 		t.Errorf("got %+v, want http with google against Google's tokeninfo", cfg)
 	}
 
-	cfg, err = Load("../../examples/github.yaml")
+	cfg, err = config.Load("../../examples/github.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,22 +108,22 @@ func TestLoadExample(t *testing.T) {
 		t.Errorf("got %+v, want github with an app and a file identity", cfg.Authorization.Repositories)
 	}
 
-	cfg, err = Load("../../examples/github-link.yaml")
+	cfg, err = config.Load("../../examples/github-link.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l := cfg.Authorization.Repositories.GitHub.Identity.Link; l == nil || l.Store.File == nil || l.GitHub.WebURL != DefaultGitHubWebURL {
+	if l := cfg.Authorization.Repositories.GitHub.Identity.Link; l == nil || l.Store.File == nil || l.GitHub.WebURL != config.DefaultGitHubWebURL {
 		t.Errorf("got %+v, want a link identity with a file store on github.com", cfg.Authorization.Repositories.GitHub.Identity)
 	}
 }
 
 func TestHTTPShapesParseWithDefaults(t *testing.T) {
 	t.Parallel()
-	cfg, err := Parse([]byte(google))
+	cfg, err := config.Parse([]byte(google))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if g := cfg.Authentication.Google; cfg.Listen.HTTP.ShutdownTimeout != DefaultShutdownTimeout || g.CacheTTL != DefaultCacheTTL || g.TokeninfoURL != DefaultTokeninfoURL {
+	if g := cfg.Authentication.Google; cfg.Listen.HTTP.ShutdownTimeout != config.DefaultShutdownTimeout || g.CacheTTL != config.DefaultCacheTTL || g.TokeninfoURL != config.DefaultTokeninfoURL {
 		t.Errorf("defaults not applied: %+v %+v", cfg.Listen.HTTP, cfg.Authentication.Google)
 	}
 	if rule := cfg.Authorization.Tools["read_file"]; len(rule.AllowedDomains) != 1 || len(rule.AllowedEmails) != 1 {
@@ -134,14 +136,14 @@ func TestHTTPShapesParseWithDefaults(t *testing.T) {
     issuer: https://idp.example.com
     audience: zoekt-mcp
     allowedDomains: [example.com]`, 1)
-	if cfg, err := Parse([]byte(oidc)); err != nil || cfg.Authentication.OIDC.Audience != "zoekt-mcp" {
+	if cfg, err := config.Parse([]byte(oidc)); err != nil || cfg.Authentication.OIDC.Audience != "zoekt-mcp" {
 		t.Errorf("oidc: %+v, %v", cfg, err)
 	}
 }
 
 func TestGitHubParsesWithDefaults(t *testing.T) {
 	t.Parallel()
-	cfg, err := Parse([]byte(withGitHub()))
+	cfg, err := config.Parse([]byte(withGitHub()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +151,7 @@ func TestGitHubParsesWithDefaults(t *testing.T) {
 	if cfg.Authorization.Repositories.None != nil || g == nil {
 		t.Fatalf("repositories = %+v, want github alone", cfg.Authorization.Repositories)
 	}
-	if g.APIURL != DefaultGitHubAPIURL || g.Refresh != DefaultRefresh || g.MaxStale != DefaultMaxStale || g.IdentityTTL != DefaultIdentityTTL {
+	if g.APIURL != config.DefaultGitHubAPIURL || g.Refresh != config.DefaultRefresh || g.MaxStale != config.DefaultMaxStale || g.IdentityTTL != config.DefaultIdentityTTL {
 		t.Errorf("defaults not applied: %+v", g)
 	}
 	if g.App == nil || g.App.ID != 12345 || g.App.PrivateKey.File != "/secrets/github-app.pem" || g.Token != nil {
@@ -160,7 +162,7 @@ func TestGitHubParsesWithDefaults(t *testing.T) {
 	}
 
 	token := withGitHub("      app:\n        id: 12345\n        privateKey: {file: /secrets/github-app.pem}\n", "      token: {env: GITHUB_TOKEN}\n      apiURL: http://127.0.0.1:9999\n      refresh: 1m\n      maxStale: 2m\n      identityTTL: 1h\n")
-	cfg, err = Parse([]byte(token))
+	cfg, err = config.Parse([]byte(token))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +182,7 @@ func withLink(edit ...string) string {
 
 func TestGitHubLinkParsesWithDefaults(t *testing.T) {
 	t.Parallel()
-	cfg, err := Parse([]byte(withLink()))
+	cfg, err := config.Parse([]byte(withLink()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,18 +194,18 @@ func TestGitHubLinkParsesWithDefaults(t *testing.T) {
 	if l.OIDC.ClientID != "1234567890-web.apps.googleusercontent.com" || l.OIDC.ClientSecret.Env != "LINK_OIDC_SECRET" {
 		t.Errorf("link.oidc = %+v", l.OIDC)
 	}
-	if l.GitHub.ClientID != "Iv1.abc" || l.GitHub.ClientSecret.File != "/secrets/github-client-secret" || l.GitHub.WebURL != DefaultGitHubWebURL {
-		t.Errorf("link.github = %+v, want webURL %s", l.GitHub, DefaultGitHubWebURL)
+	if l.GitHub.ClientID != "Iv1.abc" || l.GitHub.ClientSecret.File != "/secrets/github-client-secret" || l.GitHub.WebURL != config.DefaultGitHubWebURL {
+		t.Errorf("link.github = %+v, want webURL %s", l.GitHub, config.DefaultGitHubWebURL)
 	}
 	if l.Store.File == nil || l.Store.File.Path != "/data/github-links.json" {
 		t.Errorf("link.store = %+v", l.Store)
 	}
-	if got := cfg.Authentication.Google.DiscoveryURL; got != DefaultGoogleDiscoveryURL {
-		t.Errorf("google discoveryURL = %q, want %q", got, DefaultGoogleDiscoveryURL)
+	if got := cfg.Authentication.Google.DiscoveryURL; got != config.DefaultGoogleDiscoveryURL {
+		t.Errorf("google discoveryURL = %q, want %q", got, config.DefaultGoogleDiscoveryURL)
 	}
 
 	ghes := withLink("clientSecret: {file: /secrets/github-client-secret}}", "clientSecret: {file: /secrets/github-client-secret}, webURL: https://github.example.com}")
-	if cfg, err := Parse([]byte(ghes)); err != nil || cfg.Authorization.Repositories.GitHub.Identity.Link.GitHub.WebURL != "https://github.example.com" {
+	if cfg, err := config.Parse([]byte(ghes)); err != nil || cfg.Authorization.Repositories.GitHub.Identity.Link.GitHub.WebURL != "https://github.example.com" {
 		t.Errorf("webURL: %v", err)
 	}
 }
@@ -211,48 +213,48 @@ func TestGitHubLinkParsesWithDefaults(t *testing.T) {
 func TestGitHubLinkGCSStore(t *testing.T) {
 	t.Parallel()
 	gcs := func(store string) string { return withLink("{file: {path: /data/github-links.json}}", store) }
-	cfg, err := Parse([]byte(gcs("{gcs: {bucket: zoekt-mcp-links}}")))
+	cfg, err := config.Parse([]byte(gcs("{gcs: {bucket: zoekt-mcp-links}}")))
 	if err != nil {
 		t.Fatal(err)
 	}
 	st := cfg.Authorization.Repositories.GitHub.Identity.Link.Store
-	if st.File != nil || st.GCS == nil || *st.GCS != (LinkStoreGCS{Bucket: "zoekt-mcp-links", Object: "github-links.json", Endpoint: "https://storage.googleapis.com"}) {
+	if st.File != nil || st.GCS == nil || *st.GCS != (config.LinkStoreGCS{Bucket: "zoekt-mcp-links", Object: "github-links.json", Endpoint: "https://storage.googleapis.com"}) {
 		t.Errorf("link.store = %+v, want gcs with the default object and endpoint", st)
 	}
 
 	for _, ok := range []string{"abc", "zoekt-mcp-links", "zoekt_mcp_links", "links.example.com", "0links9", strings.Repeat("a", 63)} {
-		if _, err := Parse([]byte(gcs("{gcs: {bucket: " + ok + "}}"))); err != nil {
+		if _, err := config.Parse([]byte(gcs("{gcs: {bucket: " + ok + "}}"))); err != nil {
 			t.Errorf("bucket %s: %v", ok, err)
 		}
 	}
 	for _, bad := range []string{"ab", "Zoekt-links", "-links", "links-", "links_", "goog-links", "my-google-links", "192.168.1.1", "a..b", "a b", strings.Repeat("a", 64), strings.Repeat("a", 64) + ".example.com"} {
-		if _, err := Parse([]byte(gcs(fmt.Sprintf("{gcs: {bucket: %q}}", bad)))); err == nil || !strings.Contains(err.Error(), "store.gcs.bucket: must be a Cloud Storage bucket name") {
+		if _, err := config.Parse([]byte(gcs(fmt.Sprintf("{gcs: {bucket: %q}}", bad)))); err == nil || !strings.Contains(err.Error(), "store.gcs.bucket: must be a Cloud Storage bucket name") {
 			t.Errorf("bucket %q: got %v, want a naming error", bad, err)
 		}
 	}
 	for _, ok := range []string{"links/github-links.json", "a", "ünï.json", strings.Repeat("a", 1024)} {
-		if _, err := Parse([]byte(gcs(fmt.Sprintf("{gcs: {bucket: zoekt-mcp-links, object: %q}}", ok)))); err != nil {
+		if _, err := config.Parse([]byte(gcs(fmt.Sprintf("{gcs: {bucket: zoekt-mcp-links, object: %q}}", ok)))); err != nil {
 			t.Errorf("object %q: %v", ok, err)
 		}
 	}
 	for _, bad := range []string{".", "..", "a\nb", "a\rb", "a\tb", ".well-known/acme-challenge/token", strings.Repeat("a", 1025)} {
-		if _, err := Parse([]byte(gcs(fmt.Sprintf("{gcs: {bucket: zoekt-mcp-links, object: %q}}", bad)))); err == nil || !strings.Contains(err.Error(), "store.gcs.object: must be a Cloud Storage object name") {
+		if _, err := config.Parse([]byte(gcs(fmt.Sprintf("{gcs: {bucket: zoekt-mcp-links, object: %q}}", bad)))); err == nil || !strings.Contains(err.Error(), "store.gcs.object: must be a Cloud Storage object name") {
 			t.Errorf("object %q: got %v, want a naming error", bad, err)
 		}
 	}
-	if cfg, err := Parse([]byte(gcs("{gcs: {bucket: zoekt-mcp-links, endpoint: http://127.0.0.1:4443}}"))); err != nil || cfg.Authorization.Repositories.GitHub.Identity.Link.Store.GCS.Endpoint != "http://127.0.0.1:4443" {
+	if cfg, err := config.Parse([]byte(gcs("{gcs: {bucket: zoekt-mcp-links, endpoint: http://127.0.0.1:4443}}"))); err != nil || cfg.Authorization.Repositories.GitHub.Identity.Link.Store.GCS.Endpoint != "http://127.0.0.1:4443" {
 		t.Errorf("a loopback endpoint for a fake: %v", err)
 	}
 }
 
 func TestRepositoriesDefaultOnlyWithoutAuthentication(t *testing.T) {
 	t.Parallel()
-	cfg, err := Parse([]byte(stdio))
+	cfg, err := config.Parse([]byte(stdio))
 	if err != nil || cfg.Authorization.Repositories.None == nil {
 		t.Errorf("authentication.none without authorization: got %+v, %v, want repositories none", cfg, err)
 	}
 	omitted := strings.Replace(google, "  repositories:\n    none: {}\n", "", 1)
-	if _, err := Parse([]byte(omitted)); err == nil || !strings.Contains(err.Error(), "authorization.repositories: required with google or oidc authentication") {
+	if _, err := config.Parse([]byte(omitted)); err == nil || !strings.Contains(err.Error(), "authorization.repositories: required with google or oidc authentication") {
 		t.Errorf("google without authorization.repositories: got %v, want it required", err)
 	}
 }
@@ -262,7 +264,7 @@ func TestHTTPOnlyOnALoopbackListener(t *testing.T) {
 	local := strings.Replace(google, "    address: :8080", "    address: 127.0.0.1:8080", 1)
 	local = strings.Replace(local, "https://zoekt-mcp.example.com", "http://127.0.0.1:8080", 1)
 	local = strings.Replace(local, "    allowedDomains: [example.com]\n", "    allowedDomains: [example.com]\n    tokeninfoURL: http://127.0.0.1:9999/tokeninfo\n", 1)
-	cfg, err := Parse([]byte(local))
+	cfg, err := config.Parse([]byte(local))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +286,7 @@ func TestNoneOnlyOnStdioOrLoopback(t *testing.T) {
 		"example.com:80": false,
 	} {
 		yaml := strings.Replace(stdio, "  stdio: {}", "  http:\n    address: \""+addr+"\"", 1)
-		_, err := Parse([]byte(yaml))
+		_, err := config.Parse([]byte(yaml))
 		if ok && err != nil {
 			t.Errorf("none on %s: %v", addr, err)
 		}
@@ -323,7 +325,7 @@ func TestValidationErrors(t *testing.T) {
 		{name: "oidc without issuer", yaml: strings.Replace(google, "  google:\n    clientID: 1234567890-abc.apps.googleusercontent.com\n    allowedDomains: [example.com]", "  oidc: {audience: a}", 1), want: "authentication.oidc.issuer: must be an absolute https URL"},
 		{name: "oidc without domains", yaml: strings.Replace(google, "  google:\n    clientID: 1234567890-abc.apps.googleusercontent.com\n    allowedDomains: [example.com]", "  oidc: {issuer: \"https://idp.example.com\", audience: a}", 1), want: "authentication.oidc.allowedDomains: at least one domain is required"},
 		{name: "oidc jwks over http", yaml: strings.Replace(google, "  google:\n    clientID: 1234567890-abc.apps.googleusercontent.com\n    allowedDomains: [example.com]", "  oidc: {issuer: \"https://idp.example.com\", audience: a, jwksURL: \"http://idp.example.com/keys\"}", 1), want: "authentication.oidc.jwksURL: must use https, or http on a loopback host"},
-		{name: "tokeninfo over http", yaml: strings.Replace(google, "    allowedDomains: [example.com]\n", "    allowedDomains: [example.com]\n    tokeninfoURL: http://tokeninfo.example.com/tokeninfo\n", 1), want: "authentication.google.tokeninfoURL: only a test sets this, so it must be " + DefaultTokeninfoURL + " or a URL on a loopback host"},
+		{name: "tokeninfo over http", yaml: strings.Replace(google, "    allowedDomains: [example.com]\n", "    allowedDomains: [example.com]\n    tokeninfoURL: http://tokeninfo.example.com/tokeninfo\n", 1), want: "authentication.google.tokeninfoURL: only a test sets this, so it must be " + config.DefaultTokeninfoURL + " or a URL on a loopback host"},
 		{name: "tokeninfo on another https host", yaml: strings.Replace(google, "    allowedDomains: [example.com]\n", "    allowedDomains: [example.com]\n    tokeninfoURL: https://tokeninfo.example.com/tokeninfo\n", 1), want: "authentication.google.tokeninfoURL: only a test sets this"},
 		{name: "public URL over http on a loopback host but every interface", yaml: strings.Replace(google, "https://zoekt-mcp.example.com", "http://127.0.0.1:8080", 1), want: "must use https unless listen.http.address is a loopback address"},
 		{name: "unknown tool", yaml: strings.Replace(google, "    read_file:", "    read_files:", 1), want: "authorization.tools.read_files: unknown tool (known: keyword_search, read_file, list_files, list_repos)"},
@@ -377,7 +379,7 @@ func TestValidationErrors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := Parse([]byte(tt.yaml))
+			_, err := config.Parse([]byte(tt.yaml))
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("got %v, want an error containing %q", err, tt.want)
 			}
@@ -387,7 +389,7 @@ func TestValidationErrors(t *testing.T) {
 
 func TestEveryProblemIsReported(t *testing.T) {
 	t.Parallel()
-	_, err := Parse([]byte("version: 2\nzoekt: {address: x}\nlisten: {}\nauthentication: {}\n"))
+	_, err := config.Parse([]byte("version: 2\nzoekt: {address: x}\nlisten: {}\nauthentication: {}\n"))
 	for _, want := range []string{"version:", "zoekt.address:", "listen:", "authentication:"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("got %v, want it to name %s", err, want)
@@ -402,15 +404,15 @@ func TestSecretRef(t *testing.T) {
 	}
 	t.Setenv("ZOEKT_MCP_TEST_SECRET", "from-env")
 	for _, tt := range []struct {
-		ref     SecretRef
+		ref     config.SecretRef
 		want    string
 		wantErr string
 	}{
-		{ref: SecretRef{File: file}, want: "s3cret"},
-		{ref: SecretRef{Env: "ZOEKT_MCP_TEST_SECRET"}, want: "from-env"},
-		{ref: SecretRef{}, wantErr: "one of file or env is required"},
-		{ref: SecretRef{File: file, Env: "ZOEKT_MCP_TEST_SECRET"}, wantErr: "only one of file or env"},
-		{ref: SecretRef{Env: "ZOEKT_MCP_TEST_UNSET"}, wantErr: "variable is not set"},
+		{ref: config.SecretRef{File: file}, want: "s3cret"},
+		{ref: config.SecretRef{Env: "ZOEKT_MCP_TEST_SECRET"}, want: "from-env"},
+		{ref: config.SecretRef{}, wantErr: "one of file or env is required"},
+		{ref: config.SecretRef{File: file, Env: "ZOEKT_MCP_TEST_SECRET"}, wantErr: "only one of file or env"},
+		{ref: config.SecretRef{Env: "ZOEKT_MCP_TEST_UNSET"}, wantErr: "variable is not set"},
 	} {
 		got, err := tt.ref.Load()
 		if tt.wantErr != "" {
@@ -443,7 +445,7 @@ plugins:
     endpoint: http://127.0.0.1:9090
     tools: [code_owners]
 `
-		cfg, err := Parse([]byte(y))
+		cfg, err := config.Parse([]byte(y))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -534,7 +536,7 @@ plugins:
 	for _, tt := range invalid {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := Parse([]byte(tt.yaml))
+			_, err := config.Parse([]byte(tt.yaml))
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("got %v, want error containing %q", err, tt.want)
 			}
