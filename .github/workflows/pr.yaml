@@ -31,19 +31,6 @@ jobs:
           grep -Eq '^## What[[:space:]]*$' <<< "$PR_BODY"
           grep -Eq '^## Why[[:space:]]*$' <<< "$PR_BODY"
 
-  lint-branch:
-    if: github.event.pull_request.user.login != 'dependabot[bot]'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-
-    steps:
-      - name: Check branch name
-        env:
-          BRANCH_NAME: ${{ github.head_ref }}
-        run: >-
-          [[ $BRANCH_NAME =~
-          ^(build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)/[a-z0-9]+(-[a-z0-9]+)*$ ]]
-
   lint-title:
     runs-on: ubuntu-latest
     timeout-minutes: 5
