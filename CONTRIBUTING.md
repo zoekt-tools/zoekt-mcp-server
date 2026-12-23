@@ -43,7 +43,7 @@ Use the [issue forms](.github/ISSUE_TEMPLATE/).
 
 ## Pull requests
 
-Use the [pull request template](https://github.com/zoekt-tools/.github/blob/main/PULL_REQUEST_TEMPLATE.md).
+Use the [pull request template](https://github.com/zoekt-tools/.github/blob/main/.github/PULL_REQUEST_TEMPLATE.md).
 
 Keep each pull request focused on one change.
 
