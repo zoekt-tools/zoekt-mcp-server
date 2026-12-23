@@ -2,6 +2,7 @@ package index
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -31,11 +32,29 @@ func (k Keyword) Count() int { return k.count }
 func (k Keyword) Symbols() bool { return k.symbols }
 
 // filters are every key ParseKeyword accepts, in the order its errors list
-// them. global filters apply to the whole query rather than to a node.
-var (
-	filters = []string{"repo", "file", "lang", "case", "count", "rev", "type"}
-	global  = map[string]bool{"case": true, "count": true, "rev": true, "type": true}
+// them.
+func filterKeys() []string {
+	return []string{keyRepo, keyFile, "lang", keyCase, keyCount, keyRev, keyType}
+}
+
+const (
+	keyFile  = "file"
+	keyRev   = "rev"
+	keyType  = "type"
+	keyRepo  = "repo"
+	keyCase  = "case"
+	keyCount = "count"
 )
+
+// isGlobalFilter reports whether key applies to the whole query rather than
+// to a node.
+func isGlobalFilter(key string) bool {
+	switch key {
+	case keyCase, keyCount, keyRev, keyType:
+		return true
+	}
+	return false
+}
 
 type tokKind int
 
@@ -87,7 +106,7 @@ func ParseKeyword(text string) (Keyword, error) {
 			depth--
 		default:
 		}
-		if t.kind != tAtom || t.atom != aFilter || !global[t.key] {
+		if t.kind != tAtom || t.atom != aFilter || !isGlobalFilter(t.key) {
 			kept = append(kept, t)
 			continue
 		}
@@ -99,7 +118,7 @@ func ParseKeyword(text string) (Keyword, error) {
 		}
 		seen[t.key] = true
 		switch t.key {
-		case "case":
+		case keyCase:
 			switch strings.ToLower(t.value) {
 			case "yes":
 				caseSensitive = true
@@ -107,7 +126,7 @@ func ParseKeyword(text string) (Keyword, error) {
 			default:
 				return Keyword{}, queryError("case: takes yes or no, not %q", t.value)
 			}
-		case "count":
+		case keyCount:
 			n, err := strconv.Atoi(t.value)
 			switch {
 			case strings.EqualFold(t.value, "all"):
@@ -116,13 +135,13 @@ func ParseKeyword(text string) (Keyword, error) {
 				return Keyword{}, queryError("count: takes a positive number or all, not %q", t.value)
 			}
 			k.count = n
-		case "rev":
+		case keyRev:
 			k.rev = t.value
-		case "type":
+		case keyType:
 			switch strings.ToLower(t.value) {
 			case "symbol":
 				k.symbols = true
-			case "file":
+			case keyFile:
 			default:
 				return Keyword{}, queryError("type: takes symbol or file, not %s; the index holds no commits or diffs", t.value)
 			}
@@ -309,12 +328,8 @@ func atom(core string, delimited bool) (token, error) {
 	}
 	if prefix := filterPrefix(core); prefix != "" {
 		key, value := strings.ToLower(prefix[:len(prefix)-1]), core[len(prefix):]
-		known := false
-		for _, f := range filters {
-			known = known || f == key
-		}
 		switch {
-		case known:
+		case slices.Contains(filterKeys(), key):
 			if strings.HasPrefix(value, `"`) {
 				v, err := unquote(value)
 				if err != nil {
@@ -328,7 +343,7 @@ func atom(core string, delimited bool) (token, error) {
 			return token{kind: tAtom, atom: aFilter, key: key, value: value}, nil
 		case !strings.HasPrefix(value, ":") && !strings.HasPrefix(value, "/"):
 			return token{}, queryError(`unknown filter %s: (supported: %s:). To search for the text, quote it, as in "%s"`,
-				key, strings.Join(filters, ":, "), strings.ReplaceAll(core, `"`, `\"`))
+				key, strings.Join(filterKeys(), ":, "), strings.ReplaceAll(core, `"`, `\"`))
 		}
 	}
 	if delimited && core[0] == '"' {
@@ -483,7 +498,7 @@ func (p *parser) build(t token, negated bool) (query.Q, error) {
 
 func (p *parser) filter(t token, negated bool) (query.Q, error) {
 	switch t.key {
-	case "repo":
+	case keyRepo:
 		re, err := regexp.Compile("(?i)" + t.value)
 		if err != nil {
 			return nil, queryError("invalid repo: %v", err)
@@ -493,7 +508,7 @@ func (p *parser) filter(t token, negated bool) (query.Q, error) {
 			p.repos = append(p.repos, q)
 		}
 		return q, nil
-	case "file":
+	case keyFile:
 		q, err := query.RegexpQuery(t.value, false, true)
 		if err != nil {
 			return nil, queryError("invalid file: %v", err)

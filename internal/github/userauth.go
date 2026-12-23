@@ -85,7 +85,10 @@ func (a *UserAuth) Identify(ctx context.Context, code, verifier, redirectURI str
 	return Account(u), nil
 }
 
-const exchangePath = "/login/oauth/access_token"
+const (
+	exchangePath         = "/login/oauth/access_token"
+	maxExchangeBodyBytes = 64 << 10
+)
 
 // exchange decodes only the access token. The refresh token that an App
 // with expiring tokens also sends is never read.
@@ -113,7 +116,7 @@ func (a *UserAuth) exchange(ctx context.Context, code, verifier, redirectURI str
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("github: POST %s: %d", exchangePath, resp.StatusCode)
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&answer); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxExchangeBodyBytes)).Decode(&answer); err != nil {
 		return "", fmt.Errorf("github: POST %s: decode: %w", exchangePath, err)
 	}
 	// GitHub answers a bad code with 200 and an error field.

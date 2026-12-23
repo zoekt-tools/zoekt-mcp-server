@@ -7,7 +7,6 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/json"
-	"hash/crc32"
 	"io"
 	"net/http"
 	"net/url"
@@ -49,7 +48,7 @@ func TestKMSAppInstallationToken(t *testing.T) {
 				t.Fatal(err)
 			}
 			digest := request.Digest["sha256"]
-			if len(digest) != sha256.Size || request.Checksum != crc32.Checksum(digest, crc32c) {
+			if len(digest) != sha256.Size || request.Checksum != crc32c(digest) {
 				t.Fatal("KMS request lacks a valid SHA-256 digest and CRC32C checksum")
 			}
 			signature, err := rsa.SignPKCS1v15(rand.Reader, privateKey, crypto.SHA256, digest)
@@ -61,7 +60,7 @@ func TestKMSAppInstallationToken(t *testing.T) {
 				Checksum  uint32 `json:"signatureCrc32c,string"`
 				Verified  bool   `json:"verifiedDigestCrc32c"`
 				Name      string `json:"name"`
-			}{signature, crc32.Checksum(signature, crc32c), true, testKMSVersion})
+			}{signature, crc32c(signature), true, testKMSVersion})
 			if err != nil {
 				t.Fatal(err)
 			}

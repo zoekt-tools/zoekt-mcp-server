@@ -204,7 +204,7 @@ func resolveHEAD(repos []Repo, repo string) (string, bool) {
 	var commit string
 	count := 0
 	for _, b := range repos[0].Branches {
-		if b.Name == "HEAD" {
+		if b.Name == headBranch {
 			commit = b.Version
 			count++
 		}
@@ -284,7 +284,7 @@ func verifyFileSearchResult(res *zoekt.SearchResult, req FileSearchRequest, path
 		if f.SubRepositoryName != "" || f.SubRepositoryPath != "" {
 			return fmt.Errorf("file search: subrepository file %q is not supported", f.FileName)
 		}
-		if len(f.Branches) > 0 && f.Branches[0] != "HEAD" {
+		if len(f.Branches) > 0 && f.Branches[0] != headBranch {
 			return fmt.Errorf("file search: file %q returned non-head branch %q", f.FileName, f.Branches[0])
 		}
 		if req.Annotate != nil {

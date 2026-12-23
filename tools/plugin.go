@@ -39,25 +39,27 @@ const (
 
 // reservedTools lists core Sourcegraph MCP tools, planned SCIP core tools, and
 // deprecated tool names that plugins may never register.
-var reservedTools = []Tool{
-	KeywordSearch,
-	ReadFile,
-	ListFiles,
-	ListRepos,
-	"go_to_definition",
-	"find_references",
-	"search_code",
-	"find_symbol",
+func reservedTools() []Tool {
+	return []Tool{
+		KeywordSearch,
+		ReadFile,
+		ListFiles,
+		ListRepos,
+		"go_to_definition",
+		"find_references",
+		"search_code",
+		"find_symbol",
+	}
 }
 
 // ReservedTools returns tool names reserved for core, planned, or deprecated tools.
 func ReservedTools() []Tool {
-	return slices.Clone(reservedTools)
+	return reservedTools()
 }
 
 // IsReserved reports whether name is reserved and unavailable to plugins.
 func IsReserved(name Tool) bool {
-	return slices.Contains(reservedTools, name)
+	return slices.Contains(reservedTools(), name)
 }
 
 // PreSearcher narrows candidate files before Zoekt searches at a verified HEAD.

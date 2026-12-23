@@ -29,14 +29,26 @@ type Limits struct {
 	Timeout time.Duration
 }
 
-var defaultLimits = Limits{
-	Files:          15,
-	MatchesPerFile: 3,
-	LineBytes:      256,
-	ReadLines:      500,
-	Entries:        1000,
-	OutputBytes:    24 << 10,
-	Timeout:        10 * time.Second,
+const (
+	defaultFiles          = 15
+	defaultMatchesPerFile = 3
+	defaultLineBytes      = 256
+	defaultReadLines      = 500
+	defaultEntries        = 1000
+	defaultOutputBytes    = 24 << 10
+	defaultTimeout        = 10 * time.Second
+)
+
+func defaultLimits() Limits {
+	return Limits{
+		Files:          defaultFiles,
+		MatchesPerFile: defaultMatchesPerFile,
+		LineBytes:      defaultLineBytes,
+		ReadLines:      defaultReadLines,
+		Entries:        defaultEntries,
+		OutputBytes:    defaultOutputBytes,
+		Timeout:        defaultTimeout,
+	}
 }
 
 // contextLines is fixed because one line on each side is enough to read a
@@ -54,7 +66,7 @@ func (l Limits) resolve() (Limits, error) {
 		}
 		return v
 	}
-	d := defaultLimits
+	d := defaultLimits()
 	out := Limits{
 		Files:          pick("Files", l.Files, d.Files),
 		MatchesPerFile: pick("MatchesPerFile", l.MatchesPerFile, d.MatchesPerFile),

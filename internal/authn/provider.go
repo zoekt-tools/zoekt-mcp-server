@@ -18,9 +18,8 @@ import (
 	"github.com/zoekt-tools/zoekt-mcp-server/tools"
 )
 
-// googleAliases are the other name Google's ID tokens carry for
-// googleIssuer.
-var googleAliases = []string{"accounts.google.com"}
+// googleAlias is the other name Google's ID tokens carry for googleIssuer.
+const googleAlias = "accounts.google.com"
 
 // Provider handles OpenID Connect sign-in for GitHub account linking.
 type Provider struct {
@@ -45,7 +44,7 @@ func NewProvider(cfg config.Authentication, clientID string, secret []byte, hc *
 	var issuer, discovery, jwksURL string
 	switch {
 	case cfg.Google != nil:
-		issuer, aliases, discovery, domains = googleIssuer, googleAliases, cfg.Google.DiscoveryURL, cfg.Google.AllowedDomains
+		issuer, aliases, discovery, domains = googleIssuer, []string{googleAlias}, cfg.Google.DiscoveryURL, cfg.Google.AllowedDomains
 	case cfg.OIDC != nil:
 		issuer, discovery, domains = cfg.OIDC.Issuer, discoveryURL(cfg.OIDC.Issuer), cfg.OIDC.AllowedDomains
 		jwksURL = cfg.OIDC.JWKSURL

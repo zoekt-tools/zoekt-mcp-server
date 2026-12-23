@@ -36,6 +36,7 @@ const (
 	hostPrefix   = "__Host-"
 	sessionTTL   = 10 * time.Minute
 	defaultLimit = 10000
+	randomBytes  = 32
 )
 
 // Link serves browser sign-in flows and resolves stored GitHub account bindings.
@@ -129,26 +130,42 @@ type authorizing struct {
 func (s signingIn) expected() string   { return s.state }
 func (s authorizing) expected() string { return s.state }
 
-// failure's message is fixed text and never echoes the request.
-type failure struct {
-	status  int
-	reason  string
-	message string
-}
+type failure int
 
-var (
-	failNoSession = failure{
-		http.StatusBadRequest, "no session or wrong state",
-		"This link attempt has expired, was already used, or was started in another browser.",
-	}
-	failRefused  = failure{http.StatusBadRequest, "sign-in refused", "Sign-in was canceled or refused."}
-	failSignIn   = failure{http.StatusBadGateway, "identity provider sign-in failed", "Signing in to your identity provider did not work."}
-	failGitHub   = failure{http.StatusBadGateway, "github authorization failed", "Authorizing GitHub did not work."}
-	failTaken    = failure{http.StatusConflict, "github account taken", "This GitHub account is already linked to someone else. Ask the operator of this server for help."}
-	failStore    = failure{http.StatusInternalServerError, "store failed", "The link could not be saved."}
-	failBusy     = failure{http.StatusServiceUnavailable, "too many sessions", "Too many links are in progress."}
-	failProvider = failure{http.StatusBadGateway, "identity provider unavailable", "Your identity provider could not be reached."}
+const (
+	failNoSession failure = iota
+	failRefused
+	failSignIn
+	failGitHub
+	failTaken
+	failStore
+	failBusy
+	failProvider
 )
+
+// details returns the HTTP status, the logged reason, and the page message.
+// The message is fixed text and never echoes the request.
+func (f failure) details() (int, string, string) {
+	switch f {
+	case failNoSession:
+		return http.StatusBadRequest, "no session or wrong state",
+			"This link attempt has expired, was already used, or was started in another browser."
+	case failRefused:
+		return http.StatusBadRequest, "sign-in refused", "Sign-in was canceled or refused."
+	case failSignIn:
+		return http.StatusBadGateway, "identity provider sign-in failed", "Signing in to your identity provider did not work."
+	case failGitHub:
+		return http.StatusBadGateway, "github authorization failed", "Authorizing GitHub did not work."
+	case failTaken:
+		return http.StatusConflict, "github account taken", "This GitHub account is already linked to someone else. Ask the operator of this server for help."
+	case failStore:
+		return http.StatusInternalServerError, "store failed", "The link could not be saved."
+	case failBusy:
+		return http.StatusServiceUnavailable, "too many sessions", "Too many links are in progress."
+	default:
+		return http.StatusBadGateway, "identity provider unavailable", "Your identity provider could not be reached."
+	}
+}
 
 func (l *Link) begin(w http.ResponseWriter, r *http.Request) {
 	headers(w)
@@ -301,12 +318,13 @@ func (l *Link) take(id string) step {
 
 func (l *Link) fail(w http.ResponseWriter, r *http.Request, f failure, err error, attrs ...slog.Attr) {
 	l.end(w, r)
-	attrs = append(attrs, slog.String("step", r.URL.Path), slog.String("reason", f.reason))
+	status, reason, message := f.details()
+	attrs = append(attrs, slog.String("step", r.URL.Path), slog.String("reason", reason))
 	if err != nil {
 		attrs = append(attrs, slog.String("error", err.Error()))
 	}
 	l.logger.LogAttrs(r.Context(), slog.LevelWarn, "github link failed", attrs...)
-	render(w, f.status, view{Title: "Not linked", Message: f.message, Start: l.start})
+	render(w, status, view{Title: "Not linked", Message: message, Start: l.start})
 }
 
 func (l *Link) end(w http.ResponseWriter, r *http.Request) {
@@ -339,6 +357,7 @@ type view struct {
 	Login   string
 }
 
+//nolint:gochecknoglobals // Parsed once at startup so a template error fails fast instead of per request.
 var pageTemplate = template.Must(template.New("page").Parse(`<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
@@ -360,7 +379,7 @@ func render(w http.ResponseWriter, status int, v view) {
 // random is 32 bytes, which encode to 43 characters, the shortest code
 // verifier that RFC 7636 section 4.1 allows.
 func random() string {
-	b := make([]byte, 32)
+	b := make([]byte, randomBytes)
 	_, _ = rand.Read(b)
 	return base64.RawURLEncoding.EncodeToString(b)
 }

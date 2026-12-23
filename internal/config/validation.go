@@ -109,7 +109,7 @@ func (c *Config) validate() error {
 		p := "authorization.tools." + name
 		if !slices.Contains(known, tools.Tool(name)) {
 			why := "unknown tool"
-			if now, ok := renamedTools[name]; ok {
+			if now, ok := renamedTool(name); ok {
 				why = name + " is now " + now
 			}
 			add("%s: %s (known: %s)", p, why, joinTools(known))
@@ -232,20 +232,20 @@ func validateGitHub(p string, g *GitHub) []error {
 			add("%s.orgs[%d]: %s is listed twice", p, i, org)
 		}
 	}
-	switch countSet(g.App != nil, g.Token != nil) {
-	case 0:
+	switch n := countSet(g.App != nil, g.Token != nil); {
+	case n == 0:
 		add("%s: one of app or token is required", p)
-	case 2:
+	case n > 1:
 		add("%s: only one of app or token may be set", p)
 	}
 	if g.App != nil {
 		if g.App.ID <= 0 {
 			add("%s.app.id: must be the GitHub App's numeric ID", p)
 		}
-		switch countSet(g.App.PrivateKey != nil, g.App.GoogleKMSKeyVersion != "") {
-		case 0:
+		switch n := countSet(g.App.PrivateKey != nil, g.App.GoogleKMSKeyVersion != ""); {
+		case n == 0:
 			add("%s.app: one of privateKey or googleKMSKeyVersion is required", p)
-		case 2:
+		case n > 1:
 			add("%s.app: only one of privateKey or googleKMSKeyVersion may be set", p)
 		}
 		if g.App.PrivateKey != nil {
@@ -271,10 +271,10 @@ func validateGitHub(p string, g *GitHub) []error {
 	if g.IdentityTTL <= 0 || g.IdentityTTL > MaxIdentityTTL {
 		add("%s.identityTTL: must be a positive duration of at most %s", p, MaxIdentityTTL)
 	}
-	switch id := g.Identity; countSet(id.File != nil, id.Link != nil) {
-	case 0:
+	switch id, n := g.Identity, countSet(g.Identity.File != nil, g.Identity.Link != nil); {
+	case n == 0:
 		add("%s.identity: one of file or link is required, as in file: {path: /etc/zoekt-mcp-server/github-users.yaml}", p)
-	case 2:
+	case n > 1:
 		add("%s.identity: only one of file or link may be set", p)
 	default:
 		if id.File != nil && id.File.Path == "" {
@@ -322,17 +322,19 @@ func validateLink(p string, l *IdentityLink) []error {
 	return errs
 }
 
+const maxBucketLabel = 63
+
 var bucketRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*[a-z0-9]$`)
 
 // bucketName follows Cloud Storage's bucket naming rules, so a typo fails
 // here rather than on the first link.
 func bucketName(b string) bool {
-	if !bucketRE.MatchString(b) || len(b) < 3 || len(b) > 222 || !strings.Contains(b, ".") && len(b) > 63 ||
+	if !bucketRE.MatchString(b) || len(b) < 3 || len(b) > 222 || !strings.Contains(b, ".") && len(b) > maxBucketLabel ||
 		strings.HasPrefix(b, "goog") || strings.Contains(b, "google") || strings.Contains(b, "..") {
 		return false
 	}
 	for c := range strings.SplitSeq(b, ".") {
-		if len(c) > 63 {
+		if len(c) > maxBucketLabel {
 			return false
 		}
 	}
@@ -452,11 +454,17 @@ func countSet(set ...bool) int {
 	return n
 }
 
-// renamedTools are the tools that took Sourcegraph's names, so that a rule
-// for an old name fails with its replacement instead of guarding nothing.
-var renamedTools = map[string]string{
-	"search_code": "keyword_search",
-	"find_symbol": "keyword_search with type:symbol",
+// renamedTool reports the replacement for a tool that took Sourcegraph's name,
+// so that a rule for the old name fails with its replacement instead of
+// guarding nothing.
+func renamedTool(name string) (string, bool) {
+	switch name {
+	case "search_code":
+		return "keyword_search", true
+	case "find_symbol":
+		return "keyword_search with type:symbol", true
+	}
+	return "", false
 }
 
 func joinTools(ts []tools.Tool) string {

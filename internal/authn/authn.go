@@ -29,8 +29,6 @@ const (
 	googleIssuer = "https://accounts.google.com"
 )
 
-var local = tools.Caller{Subject: "local"}
-
 var errNoCaller = errors.New("the request carries no verified caller")
 
 // Authenticator verifies bearer tokens and restricts callers to configured email domains.
@@ -90,7 +88,7 @@ func (a *Authenticator) Mount(mux *http.ServeMux, mcpHandler http.Handler) {
 // Identify returns the authenticated caller attached to an MCP request.
 func (a *Authenticator) Identify(_ context.Context, req *mcp.CallToolRequest) (tools.Caller, error) {
 	if a.verifier == nil {
-		return local, nil
+		return tools.Caller{Subject: "local"}, nil
 	}
 	if req.Extra == nil {
 		return tools.Caller{}, errNoCaller

@@ -25,6 +25,8 @@ const (
 	// the same moment, so a few attempts are plenty.
 	gcsAttempts = 8
 	gcsBackoff  = 10 * time.Millisecond
+
+	maxGCSErrorBytes = 4 << 10
 )
 
 var errConflict = errors.New("another writer wrote first")
@@ -182,7 +184,7 @@ func (s *GCSStore) refused(op string, resp *http.Response) error {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body); err == nil && body.Error.Message != "" {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxGCSErrorBytes)).Decode(&body); err == nil && body.Error.Message != "" {
 		return fmt.Errorf("link store %s: %s: %s: %s", s.name, op, resp.Status, body.Error.Message)
 	}
 	return fmt.Errorf("link store %s: %s: %s", s.name, op, resp.Status)

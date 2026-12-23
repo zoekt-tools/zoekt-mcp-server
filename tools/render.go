@@ -200,7 +200,12 @@ func splitLines(content []byte) []string {
 	return lines
 }
 
-func shortCommit(v string) string { return v[:min(len(v), 7)] }
+const (
+	shortCommitLen = 7
+	maxNamedRepos  = 10
+)
+
+func shortCommit(v string) string { return v[:min(len(v), shortCommitLen)] }
 
 func renderDoc(doc index.Doc, lines []string, start, end int, l Limits) reply {
 	header := fmt.Sprintf("%s %s at HEAD %s, %s.", doc.Repo, doc.Path, shortCommit(doc.Version), plural(len(lines), "line", "lines"))
@@ -390,7 +395,7 @@ func withoutSymbols(repos []index.Repo) []string {
 	if len(without) == 0 {
 		return nil
 	}
-	names := without[:min(len(without), 10)]
+	names := without[:min(len(without), maxNamedRepos)]
 	more := ""
 	if len(without) > len(names) {
 		more = fmt.Sprintf(" and %d more", len(without)-len(names))

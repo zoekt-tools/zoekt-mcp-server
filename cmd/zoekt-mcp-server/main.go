@@ -19,6 +19,10 @@ Run "zoekt-mcp-server <command> -h" for the flags of a command, or
 "zoekt-mcp-server -version" for the version.
 `
 
+// exitUsage is the exit status for a command line or configuration the
+// server cannot start with.
+const exitUsage = 2
+
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
@@ -26,7 +30,7 @@ func main() {
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		_, _ = fmt.Fprint(stderr, usage)
-		return 2
+		return exitUsage
 	}
 	var output string
 	switch args[0] {
@@ -38,7 +42,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		output = cli.Version() + "\n"
 	default:
 		_, _ = fmt.Fprintf(stderr, "unknown command %q\n\n%s", args[0], usage)
-		return 2
+		return exitUsage
 	}
 	if _, err := io.WriteString(stdout, output); err != nil {
 		_, _ = fmt.Fprintf(stderr, "write stdout: %v\n", err)

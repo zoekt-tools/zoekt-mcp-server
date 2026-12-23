@@ -50,7 +50,10 @@ type installationToken struct {
 	expires time.Time
 }
 
-const tokenMargin = 5 * time.Minute
+const (
+	tokenMargin = 5 * time.Minute
+	jwtLifetime = 9 * time.Minute
+)
 
 type appSigner func(context.Context, [sha256.Size]byte) ([]byte, error)
 
@@ -130,7 +133,7 @@ func (a *app) jwt(ctx context.Context) (string, error) {
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.RegisteredClaims{
 		Issuer:    strconv.FormatInt(a.id, 10),
 		IssuedAt:  jwt.NewNumericDate(now.Add(-time.Minute)),
-		ExpiresAt: jwt.NewNumericDate(now.Add(9 * time.Minute)),
+		ExpiresAt: jwt.NewNumericDate(now.Add(jwtLifetime)),
 	})
 	input, err := token.SigningString()
 	if err != nil {
