@@ -16,11 +16,13 @@ import (
 
 // catalog is the one list of tools. Tools, Register and the snapshots under
 // schemas/ derive from it.
-var catalog = []tool{
-	define(KeywordSearch, "Keyword search", keywordSearchDescription, keywordSearch),
-	define(ReadFile, "Read file", readFileDescription, readFile),
-	define(ListFiles, "List files", listFilesDescription, listFiles),
-	define(ListRepos, "List repositories", listReposDescription, listRepos),
+func catalog() []tool {
+	return []tool{
+		define(KeywordSearch, "Keyword search", keywordSearchDescription, keywordSearch),
+		define(ReadFile, "Read file", readFileDescription, readFile),
+		define(ListFiles, "List files", listFilesDescription, listFiles),
+		define(ListRepos, "List repositories", listReposDescription, listRepos),
+	}
 }
 
 type tool struct {

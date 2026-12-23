@@ -33,30 +33,30 @@ func serve(args []string, stderr io.Writer) int {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
-		return 2
+		return exitUsage
 	}
 	if fs.NArg() > 0 {
 		_, _ = fmt.Fprintf(stderr, "unexpected arguments: %q\n", fs.Args())
 		fs.Usage()
-		return 2
+		return exitUsage
 	}
 
 	logger, err := cli.NewLogger(stderr, "server", *logLevel)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
-		return 2
+		return exitUsage
 	}
 	cfg, err := config.Load(*configPath)
 	if err != nil {
 		logger.Error("invalid configuration", "error", err)
-		return 2
+		return exitUsage
 	}
 	conn, err := grpc.NewClient(cfg.Zoekt.Address,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxZoektReply)))
 	if err != nil {
 		logger.Error("invalid configuration", "error", fmt.Errorf("zoekt.address: %w", err))
-		return 2
+		return exitUsage
 	}
 	defer func() { _ = conn.Close() }()
 

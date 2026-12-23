@@ -107,27 +107,24 @@ func (o *oidc) claims(ctx context.Context, token string) (oidcClaims, error) {
 	return c, nil
 }
 
-// jwtReasons name the first failed check with a fixed string, since the
+// jwtReason names the first failed check with a fixed string, since the
 // library's own messages may quote parts of the token.
-var jwtReasons = []struct {
-	err    error
-	reason string
-}{
-	{errUnknownKey, "unknown signing key"},
-	{jwt.ErrTokenMalformed, "malformed"},
-	{jwt.ErrTokenSignatureInvalid, "bad signature or algorithm"},
-	{jwt.ErrTokenUnverifiable, "bad signature or algorithm"},
-	{jwt.ErrTokenExpired, "expired"},
-	{jwt.ErrTokenNotValidYet, "not valid yet"},
-	{jwt.ErrTokenInvalidAudience, "wrong audience"},
-	{jwt.ErrTokenRequiredClaimMissing, "missing a required claim"},
-}
-
 func jwtReason(err error) string {
-	for _, r := range jwtReasons {
-		if errors.Is(err, r.err) {
-			return r.reason
-		}
+	switch {
+	case errors.Is(err, errUnknownKey):
+		return "unknown signing key"
+	case errors.Is(err, jwt.ErrTokenMalformed):
+		return "malformed"
+	case errors.Is(err, jwt.ErrTokenSignatureInvalid), errors.Is(err, jwt.ErrTokenUnverifiable):
+		return "bad signature or algorithm"
+	case errors.Is(err, jwt.ErrTokenExpired):
+		return "expired"
+	case errors.Is(err, jwt.ErrTokenNotValidYet):
+		return "not valid yet"
+	case errors.Is(err, jwt.ErrTokenInvalidAudience):
+		return "wrong audience"
+	case errors.Is(err, jwt.ErrTokenRequiredClaimMissing):
+		return "missing a required claim"
 	}
 	return "rejected"
 }
@@ -314,6 +311,8 @@ type jwk struct {
 	Y   string `json:"y"`
 }
 
+const bitsPerByte = 8
+
 func (k jwk) publicKey() (any, bool) {
 	if k.Use != "" && k.Use != "sig" {
 		return nil, false
@@ -327,7 +326,7 @@ func (k jwk) publicKey() (any, bool) {
 		}
 		exp := 0
 		for _, b := range e {
-			exp = exp<<8 | int(b)
+			exp = exp<<bitsPerByte | int(b)
 		}
 		key := &rsa.PublicKey{N: new(big.Int).SetBytes(n), E: exp}
 		return key, key.N.BitLen() >= 2048 && key.E > 1

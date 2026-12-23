@@ -18,6 +18,9 @@ const (
 	// Link header that never ends fails the refresh instead of looping.
 	maxPages     = 1000
 	maxBodyBytes = 32 << 20
+
+	maxErrorBodyBytes    = 4 << 10
+	maxErrorMessageBytes = 200
 )
 
 // ErrRateLimited is wrapped by an APIError that GitHub sent for its primary
@@ -94,8 +97,8 @@ func apiError(req *http.Request, resp *http.Response, body io.Reader) *APIError 
 		Message string `json:"message"`
 	}
 	e := &APIError{Method: req.Method, Path: req.URL.Path, Status: resp.StatusCode}
-	if err := json.NewDecoder(io.LimitReader(body, 4<<10)).Decode(&parsed); err == nil {
-		e.Message = parsed.Message[:min(len(parsed.Message), 200)]
+	if err := json.NewDecoder(io.LimitReader(body, maxErrorBodyBytes)).Decode(&parsed); err == nil {
+		e.Message = parsed.Message[:min(len(parsed.Message), maxErrorMessageBytes)]
 	}
 	switch resp.StatusCode {
 	case http.StatusTooManyRequests:

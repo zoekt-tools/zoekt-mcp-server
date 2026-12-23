@@ -18,6 +18,9 @@ import (
 	"github.com/zoekt-tools/zoekt-mcp-server/internal/github"
 )
 
+// storeFileMode keeps the binding file readable by the server user only.
+const storeFileMode = 0o600
+
 // Binding keeps Email and Login for the operator. Neither is used to
 // authorize.
 type Binding struct {
@@ -192,7 +195,7 @@ func (s *FileStore) write(d document) error {
 	defer func() { _ = os.Remove(tmp.Name()) }() //nolint:gosec // A file CreateTemp made beside the store.
 	_, err = tmp.Write(raw)
 	if err == nil {
-		err = tmp.Chmod(0o600)
+		err = tmp.Chmod(storeFileMode)
 	}
 	if err == nil {
 		err = tmp.Sync()

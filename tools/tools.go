@@ -42,8 +42,9 @@ const (
 
 // Tools returns every tool Register adds, in registration order.
 func Tools() []Tool {
-	out := make([]Tool, len(catalog))
-	for i, t := range catalog {
+	tt := catalog()
+	out := make([]Tool, len(tt))
+	for i, t := range tt {
 		out[i] = t.name
 	}
 	return out
@@ -178,7 +179,7 @@ func Register(s *mcp.Server, zoekt grpc.ClientConnInterface, h Host) error {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	e := &env{host: h, logger: logger, limits: limits, index: index.New(zoekt)}
-	for _, t := range catalog {
+	for _, t := range catalog() {
 		def := *t.def
 		s.AddTool(&def, e.handler(t))
 	}

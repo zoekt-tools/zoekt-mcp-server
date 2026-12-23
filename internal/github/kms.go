@@ -19,9 +19,13 @@ import (
 const (
 	kmsScope   = "https://www.googleapis.com/auth/cloudkms"
 	kmsTimeout = 10 * time.Second
+
+	maxKMSReplyBytes = 4 << 10
 )
 
-var crc32c = crc32.MakeTable(crc32.Castagnoli)
+func crc32c(data []byte) uint32 {
+	return crc32.Checksum(data, crc32.MakeTable(crc32.Castagnoli))
+}
 
 type googleKMSKey struct {
 	hc      *http.Client
@@ -48,7 +52,7 @@ func (k googleKMSKey) sign(ctx context.Context, digest [sha256.Size]byte) ([]byt
 		DigestCRC32C uint32            `json:"digestCrc32c,string"`
 	}{
 		Digest:       map[string][]byte{"sha256": digest[:]},
-		DigestCRC32C: crc32.Checksum(digest[:], crc32c),
+		DigestCRC32C: crc32c(digest[:]),
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -74,11 +78,11 @@ func (k googleKMSKey) sign(ctx context.Context, digest [sha256.Size]byte) ([]byt
 		VerifiedDigestCRC32C bool    `json:"verifiedDigestCrc32c"`
 		Name                 string  `json:"name"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&signed); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxKMSReplyBytes)).Decode(&signed); err != nil {
 		return nil, fmt.Errorf("decode Cloud KMS signing response: %w", err)
 	}
 	if signed.Name != k.version || !signed.VerifiedDigestCRC32C || len(signed.Signature) == 0 ||
-		signed.SignatureCRC32C == nil || *signed.SignatureCRC32C != crc32.Checksum(signed.Signature, crc32c) {
+		signed.SignatureCRC32C == nil || *signed.SignatureCRC32C != crc32c(signed.Signature) {
 		return nil, errors.New("verify Cloud KMS signing response: integrity check failed")
 	}
 	return signed.Signature, nil

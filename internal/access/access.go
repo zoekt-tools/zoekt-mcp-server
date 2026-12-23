@@ -80,7 +80,8 @@ func repositories(r config.Repositories, gh *GitHub, logger *slog.Logger) func(c
 			logger.WarnContext(ctx, "github identity lookup failed", "caller_subject", c.Subject, "error", err)
 			return tools.Access{Reason: reasonLookupFailed, Audit: []slog.Attr{slog.String("github_user", "unknown")}}
 		}
-		audit := append(make([]slog.Attr, 0, 2), slog.String("github_user", strconv.FormatInt(int64(u), 10)))
+		const auditAttrs = 2
+		audit := append(make([]slog.Attr, 0, auditAttrs), slog.String("github_user", strconv.FormatInt(int64(u), 10)))
 		grant := gh.Grants.Access(u, time.Now())
 		if grant.Fresh == 0 {
 			return tools.Access{Reason: reasonUnavailable, Audit: audit}

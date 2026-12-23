@@ -26,6 +26,12 @@ const (
 	shardMaxMatchCount = 10_000
 	totalMaxMatchCount = 100_000
 	maxPaths           = 10_000
+
+	headBranch = "HEAD"
+
+	// Zoekt gets wallTimeNumerator/wallTimeDenominator of the caller's remaining time.
+	wallTimeNumerator   = 4
+	wallTimeDenominator = 5
 )
 
 // ErrNotFound is also the answer for a file in a repository outside the
@@ -218,31 +224,36 @@ func checkRev(repos []Repo, label, rev string) error {
 		label, cutRev(rev), wrong[0].Name, more, held, strings.TrimSpace(label))}
 }
 
+const (
+	maxRevDisplay = 64
+	shortSHALen   = 7
+)
+
 func cutRev(rev string) string {
-	if len(rev) > 64 {
-		return rev[:64] + "..."
+	if len(rev) > maxRevDisplay {
+		return rev[:maxRevDisplay] + "..."
 	}
 	return rev
 }
 
 func (r Repo) head() string {
 	for _, b := range r.Branches {
-		if b.Name == "HEAD" {
-			return b.Version[:min(len(b.Version), 7)]
+		if b.Name == headBranch {
+			return b.Version[:min(len(b.Version), shortSHALen)]
 		}
 	}
 	return "unknown"
 }
 
 func (r Repo) isHEAD(rev string) bool {
-	if rev == "HEAD" || (rev != "" && rev == r.DefaultBranch) {
+	if rev == headBranch || (rev != "" && rev == r.DefaultBranch) {
 		return true
 	}
 	if len(rev) < 7 || strings.Trim(strings.ToLower(rev), "0123456789abcdef") != "" {
 		return false
 	}
 	for _, b := range r.Branches {
-		if b.Name == "HEAD" && strings.HasPrefix(b.Version, strings.ToLower(rev)) {
+		if b.Name == headBranch && strings.HasPrefix(b.Version, strings.ToLower(rev)) {
 			return true
 		}
 	}
@@ -365,7 +376,7 @@ func (v View) search(ctx context.Context, q query.Q, opts zoekt.SearchOptions) (
 	if deadline, ok := ctx.Deadline(); ok {
 		// Zoekt answers with partial results at MaxWallTime, so stopping it
 		// before our own deadline turns a timeout into a truncated answer.
-		opts.MaxWallTime = time.Until(deadline) * 4 / 5
+		opts.MaxWallTime = time.Until(deadline) * wallTimeNumerator / wallTimeDenominator
 	}
 	resp, err := v.rpc.Search(ctx, &webserverv1.SearchRequest{
 		Query: query.QToProto(v.scope.restrict(q)),
@@ -397,7 +408,7 @@ func rpcError(ctx context.Context, err error) error {
 	}
 }
 
-func defaultBranch() query.Q { return &query.Branch{Pattern: "HEAD", Exact: true} }
+func defaultBranch() query.Q { return &query.Branch{Pattern: headBranch, Exact: true} }
 
 func partial(s zoekt.Stats) bool {
 	return s.FilesSkipped > 0 || s.ShardsSkipped > 0 || s.Crashes > 0

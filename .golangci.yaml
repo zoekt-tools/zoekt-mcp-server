@@ -18,17 +18,12 @@ linters:
     - cyclop
     - err113
     - funlen
-    - gochecknoglobals
     - gocognit
-    - goconst
     - gocyclo
-    - ireturn
     - lll
     - maintidx
-    - mnd
     - nlreturn
     - noinlineerr
-    - tagliatelle
     - varnamelen
     - wrapcheck
     - wsl_v5
@@ -57,9 +52,44 @@ linters:
               desc: use math/rand/v2
     exhaustive:
       default-signifies-exhaustive: true
+    ireturn:
+      allow:
+        - anon
+        - error
+        - empty
+        - stdlib
+        - generic
+        - github.com/sourcegraph/zoekt/query.Q
+        - github.com/zoekt-tools/zoekt-mcp-server/internal/link.step
+    tagliatelle:
+      case:
+        rules:
+          json: snake
+        extended-rules:
+          yaml:
+            case: goCamel
+            initialism-overrides:
+              KMS: true
     nolintlint:
       require-explanation: true
       require-specific: true
+
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters:
+          - gochecknoglobals
+          - goconst
+      # Fixtures for tests, whose literals are test data rather than policy.
+      - path: ^internal/(authtest|fakezoekt|gcstest|githubtest)/
+        linters:
+          - goconst
+          - mnd
+      # These JSON shapes are camelCase by contract (Cloud KMS REST API, the
+      # plugin manifest, MCP tool arguments, the persisted link record).
+      - path: ^(internal/github/kms(_internal_test)?|internal/plugin/plugin|tools/read_file|internal/link/store)\.go$
+        linters:
+          - tagliatelle
 
 formatters:
   enable:
