@@ -77,6 +77,7 @@ func (c *Client) Ping(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("zoekt: %w", err)
 	}
+
 	return nil
 }
 
@@ -165,10 +166,13 @@ func (v View) Search(ctx context.Context, k Keyword, w Want) (Hits, error) {
 		if err != nil {
 			return Hits{}, err
 		}
-		if err := checkRev(repos, "rev:", k.rev); err != nil {
+
+		err = checkRev(repos, "rev:", k.rev)
+		if err != nil {
 			return Hits{}, err
 		}
 	}
+
 	return v.hits(ctx, k.expr, w)
 }
 
@@ -176,6 +180,7 @@ func (v View) Search(ctx context.Context, k Keyword, w Want) (Hits, error) {
 // or every repository when it has none. rev: applies to these.
 func (v View) Named(ctx context.Context, k Keyword) ([]Repo, error) {
 	var named query.Q = &query.Const{Value: true}
+
 	switch len(k.repos) {
 	case 0:
 	case 1:
@@ -183,6 +188,7 @@ func (v View) Named(ctx context.Context, k Keyword) ([]Repo, error) {
 	default:
 		named = query.NewOr(k.repos...)
 	}
+
 	return v.list(ctx, named)
 }
 
@@ -193,10 +199,12 @@ func (v View) Revision(ctx context.Context, repo, rev string) error {
 	if rev == "" {
 		return nil
 	}
+
 	repos, err := v.list(ctx, query.NewRepoSet(repo))
 	if err != nil {
 		return err
 	}
+
 	return checkRev(repos, "revision ", rev)
 }
 
@@ -204,24 +212,31 @@ func (v View) Revision(ctx context.Context, repo, rev string) error {
 // because the index holds no other. label names the argument in the error.
 func checkRev(repos []Repo, label, rev string) error {
 	var wrong []Repo
+
 	for _, r := range repos {
 		if !r.isHEAD(rev) {
 			wrong = append(wrong, r)
 		}
 	}
+
 	if len(wrong) == 0 {
 		return nil
 	}
+
 	more := ""
 	if len(wrong) > 1 {
 		more = fmt.Sprintf(" (and %d more repositories)", len(wrong)-1)
 	}
+
 	held := "HEAD, at commit " + wrong[0].head()
 	if b := wrong[0].DefaultBranch; b != "" {
 		held = fmt.Sprintf("HEAD, branch %s at commit %s", b, wrong[0].head())
 	}
-	return &RevError{Msg: fmt.Sprintf("%s%s does not name the indexed commit of %s%s: the index holds only %s. Omit %s to use it",
-		label, cutRev(rev), wrong[0].Name, more, held, strings.TrimSpace(label))}
+
+	return &RevError{
+		Msg: fmt.Sprintf("%s%s does not name the indexed commit of %s%s: the index holds only %s. Omit %s to use it",
+			label, cutRev(rev), wrong[0].Name, more, held, strings.TrimSpace(label)),
+	}
 }
 
 const (
@@ -233,6 +248,7 @@ func cutRev(rev string) string {
 	if len(rev) > maxRevDisplay {
 		return rev[:maxRevDisplay] + "..."
 	}
+
 	return rev
 }
 
@@ -242,6 +258,7 @@ func (r Repo) head() string {
 			return b.Version[:min(len(b.Version), shortSHALen)]
 		}
 	}
+
 	return "unknown"
 }
 
@@ -249,27 +266,34 @@ func (r Repo) isHEAD(rev string) bool {
 	if rev == headBranch || (rev != "" && rev == r.DefaultBranch) {
 		return true
 	}
+
 	if len(rev) < 7 || strings.Trim(strings.ToLower(rev), "0123456789abcdef") != "" {
 		return false
 	}
+
 	for _, b := range r.Branches {
 		if b.Name == headBranch && strings.HasPrefix(b.Version, strings.ToLower(rev)) {
 			return true
 		}
 	}
+
 	return false
 }
 
 func (v View) Read(ctx context.Context, repo, path string) (Doc, error) {
 	q := query.NewAnd(query.NewRepoSet(repo), defaultBranch(), query.NewFileNameSet(path))
+
 	res, err := v.search(ctx, q, zoekt.SearchOptions{Whole: true, MaxDocDisplayCount: 1})
 	if err != nil {
 		return Doc{}, err
 	}
+
 	if len(res.Files) == 0 {
 		return Doc{}, ErrNotFound
 	}
+
 	f := res.Files[0]
+
 	return Doc{Repo: f.Repository, Path: f.FileName, Language: f.Language, Version: f.Version, Content: f.Content}, nil
 }
 
@@ -281,30 +305,38 @@ func (v View) Paths(ctx context.Context, repo, prefix string) (Paths, error) {
 	if err != nil {
 		return Paths{}, fmt.Errorf("prefix pattern: %w", err)
 	}
+
 	file := &query.Regexp{Regexp: re, FileName: true, CaseSensitive: true}
 	q := query.NewAnd(query.NewRepoSet(repo), defaultBranch(), file)
+
 	res, err := v.search(ctx, q, zoekt.SearchOptions{MaxDocDisplayCount: maxPaths})
 	if err != nil {
 		return Paths{}, err
 	}
+
 	p := Paths{Total: res.FileCount, Partial: partial(res.Stats)}
 	for _, f := range res.Files {
 		p.Paths = append(p.Paths, f.FileName)
 	}
+
 	slices.Sort(p.Paths)
+
 	return p, nil
 }
 
 // Repos lists accessible repositories whose names match a regular expression.
 func (v View) Repos(ctx context.Context, match string) ([]Repo, error) {
 	var q query.Q = &query.Const{Value: true}
+
 	if match != "" {
 		re, err := regexp.Compile(match)
 		if err != nil {
 			return nil, &QueryError{Msg: err.Error()}
 		}
+
 		q = &query.Repo{Regexp: re}
 	}
+
 	return v.list(ctx, q)
 }
 
@@ -313,6 +345,7 @@ func (v View) list(ctx context.Context, q query.Q) ([]Repo, error) {
 	if v.scope.Empty() {
 		return nil, nil
 	}
+
 	resp, err := v.rpc.List(ctx, &webserverv1.ListRequest{
 		Query: query.QToProto(v.scope.restrict(q)),
 		Opts:  (&zoekt.ListOptions{Field: zoekt.RepoListFieldRepos}).ToProto(),
@@ -320,27 +353,44 @@ func (v View) list(ctx context.Context, q query.Q) ([]Repo, error) {
 	if err != nil {
 		return nil, rpcError(ctx, err)
 	}
+
 	var repos []Repo
+
 	for _, e := range zoekt.RepoListFromProto(resp).Repos {
 		r := e.Repository
 		if !v.scope.Contains(r.Name) {
 			return nil, ErrOutOfScope
 		}
-		repo := Repo{Name: r.Name, DefaultBranch: r.RawConfig["default-branch"], HasSymbols: r.HasSymbols, IndexedAt: e.IndexMetadata.IndexTime, Files: e.Stats.Documents}
+
+		repo := Repo{
+			Name:          r.Name,
+			DefaultBranch: r.RawConfig["default-branch"],
+			HasSymbols:    r.HasSymbols,
+			IndexedAt:     e.IndexMetadata.IndexTime,
+			Files:         e.Stats.Documents,
+		}
 		for _, b := range r.Branches {
 			repo.Branches = append(repo.Branches, Branch{Name: b.Name, Version: b.Version})
 		}
+
 		repos = append(repos, repo)
 	}
+
 	slices.SortFunc(repos, func(a, b Repo) int { return cmp.Compare(a.Name, b.Name) })
+
 	return repos, nil
 }
 
 func (v View) hits(ctx context.Context, q query.Q, w Want) (Hits, error) {
-	res, err := v.search(ctx, query.NewAnd(defaultBranch(), q), zoekt.SearchOptions{MaxDocDisplayCount: w.Files, MaxMatchDisplayCount: w.Matches, NumContextLines: w.ContextLines})
+	res, err := v.search(
+		ctx,
+		query.NewAnd(defaultBranch(), q),
+		zoekt.SearchOptions{MaxDocDisplayCount: w.Files, MaxMatchDisplayCount: w.Matches, NumContextLines: w.ContextLines},
+	)
 	if err != nil {
 		return Hits{}, err
 	}
+
 	return resultHits(res), nil
 }
 
@@ -351,8 +401,10 @@ func resultHits(res *zoekt.SearchResult) Hits {
 		for _, lm := range f.LineMatches {
 			if lm.FileName {
 				file.NameMatch = true
+
 				continue
 			}
+
 			file.Matches = append(file.Matches, Match{
 				Line:   lm.LineNumber,
 				Text:   strings.TrimRight(string(lm.Line), "\r\n"),
@@ -361,8 +413,10 @@ func resultHits(res *zoekt.SearchResult) Hits {
 				Kind:   kind(lm),
 			})
 		}
+
 		h.Files = append(h.Files, file)
 	}
+
 	return h
 }
 
@@ -371,13 +425,16 @@ func (v View) search(ctx context.Context, q query.Q, opts zoekt.SearchOptions) (
 	if v.scope.Empty() {
 		return &zoekt.SearchResult{}, nil
 	}
+
 	opts.ShardMaxMatchCount = shardMaxMatchCount
+
 	opts.TotalMaxMatchCount = totalMaxMatchCount
 	if deadline, ok := ctx.Deadline(); ok {
 		// Zoekt answers with partial results at MaxWallTime, so stopping it
 		// before our own deadline turns a timeout into a truncated answer.
 		opts.MaxWallTime = time.Until(deadline) * wallTimeNumerator / wallTimeDenominator
 	}
+
 	resp, err := v.rpc.Search(ctx, &webserverv1.SearchRequest{
 		Query: query.QToProto(v.scope.restrict(q)),
 		Opts:  opts.ToProto(),
@@ -385,12 +442,14 @@ func (v View) search(ctx context.Context, q query.Q, opts zoekt.SearchOptions) (
 	if err != nil {
 		return nil, rpcError(ctx, err)
 	}
+
 	res := zoekt.SearchResultFromProto(resp, nil, nil)
 	for _, f := range res.Files {
 		if !v.scope.Contains(f.Repository) {
 			return nil, ErrOutOfScope
 		}
 	}
+
 	return res, nil
 }
 
@@ -398,6 +457,7 @@ func rpcError(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return fmt.Errorf("zoekt: %w", context.Cause(ctx))
 	}
+
 	switch status.Code(err) {
 	case codes.InvalidArgument:
 		return &QueryError{Msg: status.Convert(err).Message()}
@@ -419,10 +479,12 @@ func lines(b []byte) []string {
 	if s == "" && len(b) == 0 {
 		return nil
 	}
+
 	out := strings.Split(s, "\n")
 	for i, l := range out {
 		out[i] = strings.TrimSuffix(l, "\r")
 	}
+
 	return out
 }
 
@@ -432,5 +494,6 @@ func kind(lm zoekt.LineMatch) string {
 			return f.SymbolInfo.Kind
 		}
 	}
+
 	return ""
 }

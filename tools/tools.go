@@ -44,10 +44,12 @@ const (
 // Tools returns every tool Register adds, in registration order.
 func Tools() []Tool {
 	tt := catalog()
+
 	out := make([]Tool, len(tt))
 	for i, t := range tt {
 		out[i] = t.name
 	}
+
 	return out
 }
 
@@ -67,6 +69,7 @@ func (c Caller) Domain() string {
 	if at <= 0 {
 		return ""
 	}
+
 	return strings.ToLower(c.Email[at+1:])
 }
 
@@ -88,6 +91,7 @@ func Union(scopes ...Scope) Scope {
 	for i, sc := range scopes {
 		s[i] = sc.s
 	}
+
 	return Scope{index.Union(s...)}
 }
 
@@ -157,38 +161,50 @@ func Register(s *mcp.Server, zoekt grpc.ClientConnInterface, h Host) error {
 	if zoekt == nil {
 		missing = append(missing, fmt.Errorf("%w: zoekt connection is nil", errRegister))
 	}
+
 	if h.Identify == nil {
 		missing = append(missing, fmt.Errorf("%w: Host.Identify is required", errRegister))
 	}
+
 	if h.Policy == nil {
 		missing = append(missing, fmt.Errorf("%w: Host.Policy is required", errRegister))
 	}
+
 	if h.Audit == nil {
 		missing = append(missing, fmt.Errorf("%w: Host.Audit is required", errRegister))
 	}
+
 	limits, err := h.Limits.resolve()
 	if err != nil {
 		missing = append(missing, err)
 	}
+
 	plugins, err := buildPluginTools(h.Plugins)
 	if err != nil {
 		missing = append(missing, err)
 	}
-	if err := errors.Join(missing...); err != nil {
+
+	err = errors.Join(missing...)
+	if err != nil {
 		return err
 	}
+
 	logger := h.Logger
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
+
 	e := &env{host: h, logger: logger, limits: limits, index: index.New(zoekt)}
+
 	for _, t := range catalog() {
 		def := *t.def
 		s.AddTool(&def, e.handler(t))
 	}
+
 	for _, t := range plugins {
 		def := *t.def
 		s.AddTool(&def, e.handler(t))
 	}
+
 	return nil
 }

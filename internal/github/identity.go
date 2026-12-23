@@ -37,9 +37,12 @@ type FileIdentity struct{ path string }
 // the server at start.
 func NewFileIdentity(path string) (*FileIdentity, error) {
 	f := &FileIdentity{path: path}
-	if _, err := f.read(); err != nil {
+
+	_, err := f.read()
+	if err != nil {
 		return nil, err
 	}
+
 	return f, nil
 }
 
@@ -49,10 +52,12 @@ func (f *FileIdentity) User(_ context.Context, c tools.Caller) (UserID, error) {
 	if err != nil {
 		return 0, err
 	}
+
 	u, ok := users[c.Email]
 	if !ok {
 		return 0, ErrUnlinked
 	}
+
 	return u, nil
 }
 
@@ -63,8 +68,11 @@ func (f *FileIdentity) read() (map[string]UserID, error) {
 	if err != nil {
 		return nil, fmt.Errorf("identity file: %w", err)
 	}
+
 	var users map[string]UserID
-	if err := yaml.Unmarshal(b, &users); err != nil {
+
+	err = yaml.Unmarshal(b, &users)
+	if err != nil {
 		return nil, fmt.Errorf("identity file %s: %w", f.path, err)
 	}
 	// Two callers sharing one GitHub account would each read what the other
@@ -75,14 +83,25 @@ func (f *FileIdentity) read() (map[string]UserID, error) {
 		if !emailRE.MatchString(email) || strings.ToLower(email) != email {
 			return nil, fmt.Errorf("identity file %s: %w: %q is not a lowercase email address", f.path, errBadIdentity, email)
 		}
+
 		if u <= 0 {
 			return nil, fmt.Errorf("identity file %s: %w: %s: want a numeric GitHub user ID", f.path, errBadIdentity, email)
 		}
+
 		if other, ok := emails[u]; ok {
-			return nil, fmt.Errorf("identity file %s: %w: %s and %s have the same GitHub user ID %d", f.path, errBadIdentity, other, email, u)
+			return nil, fmt.Errorf(
+				"identity file %s: %w: %s and %s have the same GitHub user ID %d",
+				f.path,
+				errBadIdentity,
+				other,
+				email,
+				u,
+			)
 		}
+
 		emails[u] = email
 	}
+
 	return users, nil
 }
 
@@ -117,23 +136,29 @@ func (c *CachedIdentity) User(ctx context.Context, caller tools.Caller) (UserID,
 	if caller.Email == "" {
 		return 0, ErrUnlinked
 	}
+
 	now := c.now()
 	c.mu.Lock()
 	if now.Sub(c.swept) >= c.ttl {
 		maps.DeleteFunc(c.users, func(_ tools.Caller, entry cachedUser) bool { return !now.Before(entry.expires) })
 		c.swept = now
 	}
+
 	hit, ok := c.users[caller]
 	c.mu.Unlock()
+
 	if ok && now.Before(hit.expires) {
 		return hit.id, nil
 	}
+
 	u, err := c.src.User(ctx, caller)
 	if err != nil {
 		return 0, err
 	}
+
 	c.mu.Lock()
 	c.users[caller] = cachedUser{id: u, expires: now.Add(c.ttl)}
 	c.mu.Unlock()
+
 	return u, nil
 }

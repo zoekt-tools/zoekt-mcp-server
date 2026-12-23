@@ -38,31 +38,44 @@ type tokeninfo struct {
 // an error message could record.
 func (g *google) verify(ctx context.Context, token string) (identity, error) {
 	form := url.Values{"access_token": {token}}.Encode()
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, g.endpoint, strings.NewReader(form))
 	if err != nil {
 		g.logger.ErrorContext(ctx, "tokeninfo request not built", "error", err)
+
 		return identity{}, errUnavailable
 	}
+
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
 	resp, err := g.hc.Do(req)
 	if err != nil {
 		g.logger.WarnContext(ctx, "tokeninfo request failed", "error", err)
+
 		return identity{}, errUnavailable
 	}
+
 	defer func() { _ = resp.Body.Close() }()
+
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusBadRequest:
 		return identity{}, invalid("Google does not accept it")
 	default:
 		g.logger.WarnContext(ctx, "tokeninfo answered with an unexpected status", "status", resp.StatusCode)
+
 		return identity{}, errUnavailable
 	}
+
 	var ti tokeninfo
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxTokeninfoBytes)).Decode(&ti); err != nil {
+
+	err = json.NewDecoder(io.LimitReader(resp.Body, maxTokeninfoBytes)).Decode(&ti)
+	if err != nil {
 		g.logger.WarnContext(ctx, "tokeninfo answer is not the expected JSON", "error", err)
+
 		return identity{}, errUnavailable
 	}
+
 	return ti.identity(g.clientID, time.Now())
 }
 
@@ -82,6 +95,7 @@ func (ti tokeninfo) identity(clientID string, now time.Time) (identity, error) {
 	case ti.Sub == "" || ti.Email == "":
 		return identity{}, invalid("no subject or email")
 	}
+
 	return identity{caller: tools.Caller{Subject: ti.Sub, Email: ti.Email}, expires: time.Unix(exp, 0)}, nil
 }
 
@@ -91,5 +105,6 @@ func hasEmailScope(scopes string) bool {
 			return true
 		}
 	}
+
 	return false
 }

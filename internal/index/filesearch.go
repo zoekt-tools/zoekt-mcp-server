@@ -71,19 +71,24 @@ func (v View) HEAD(ctx context.Context, repo, revision string) (IndexedHEAD, err
 	if repo == "" || !v.scope.Contains(repo) {
 		return IndexedHEAD{}, ErrNotFound
 	}
+
 	repos, err := v.list(ctx, query.NewRepoSet(repo))
 	if err != nil {
 		return IndexedHEAD{}, err
 	}
+
 	commit, ok := resolveHEAD(repos, repo)
 	if !ok {
 		return IndexedHEAD{}, ErrNotFound
 	}
+
 	if revision != "" {
-		if err := checkRev(repos, "revision ", revision); err != nil {
+		err := checkRev(repos, "revision ", revision)
+		if err != nil {
 			return IndexedHEAD{}, err
 		}
 	}
+
 	return IndexedHEAD{Repo: repo, Commit: commit}, nil
 }
 
@@ -94,6 +99,7 @@ func ParseFileSearchQuery(text string) (Keyword, error) {
 	if err != nil {
 		return Keyword{}, err
 	}
+
 	switch {
 	case k.rev != "":
 		return Keyword{}, queryError("rev: is not supported in file search")
@@ -104,16 +110,19 @@ func ParseFileSearchQuery(text string) (Keyword, error) {
 	case k.Count() > 0:
 		return Keyword{}, queryError("count: is not supported in file search")
 	}
+
 	return k, nil
 }
 
 func hasRepoAtom(q query.Q) bool {
 	found := false
+
 	query.VisitAtoms(q, func(atom query.Q) {
 		if _, ok := atom.(*query.Repo); ok {
 			found = true
 		}
 	})
+
 	return found
 }
 
@@ -124,13 +133,16 @@ func (v View) SearchFiles(ctx context.Context, req FileSearchRequest, w Want) (H
 	if !hasRepo || !validCommitHex(req.HEAD.Commit) {
 		return Hits{}, ErrNotFound
 	}
+
 	if req.MaxFiles < 0 {
 		return Hits{}, fmt.Errorf("file search: %w: max files must not be negative", errBadRequest)
 	}
+
 	pathSet, err := validatePaths(req.Paths)
 	if err != nil {
 		return Hits{}, err
 	}
+
 	var kw Keyword
 	if req.Query != "" {
 		kw, err = ParseFileSearchQuery(req.Query)
@@ -138,11 +150,13 @@ func (v View) SearchFiles(ctx context.Context, req FileSearchRequest, w Want) (H
 			return Hits{}, err
 		}
 	}
+
 	if len(pathSet) == 0 {
 		return Hits{}, nil
 	}
 
 	limit := fileSearchLimit(w.Files, req.MaxFiles)
+
 	res, err := v.search(ctx, fileSearchQuery(req.HEAD.Repo, pathSet, kw), zoekt.SearchOptions{
 		Whole:                req.Annotate != nil,
 		MaxDocDisplayCount:   limit,
@@ -153,7 +167,8 @@ func (v View) SearchFiles(ctx context.Context, req FileSearchRequest, w Want) (H
 		return Hits{}, err
 	}
 
-	if err := v.stillHEAD(ctx, req.HEAD); err != nil {
+	err = v.stillHEAD(ctx, req.HEAD)
+	if err != nil {
 		return Hits{}, err
 	}
 
@@ -174,10 +189,13 @@ func (v View) SearchFiles(ctx context.Context, req FileSearchRequest, w Want) (H
 			files:        res.Files,
 			contextLines: w.ContextLines,
 		}
-		if err := applyAnnotations(ctx, batch, &h); err != nil {
+
+		err := applyAnnotations(ctx, batch, &h)
+		if err != nil {
 			return Hits{}, err
 		}
 	}
+
 	return h, nil
 }
 
@@ -192,6 +210,7 @@ func fileSearchQuery(repo string, paths map[string]struct{}, kw Keyword) query.Q
 	if kw.expr != nil {
 		parts = append(parts, kw.expr)
 	}
+
 	return query.NewAnd(parts...)
 }
 
@@ -200,9 +219,11 @@ func fileSearchLimit(wantFiles, maxFiles int) int {
 	if limit <= 0 {
 		limit = maxPluginHits
 	}
+
 	if maxFiles > 0 {
 		limit = min(limit, maxFiles)
 	}
+
 	return min(limit, maxPluginHits)
 }
 
@@ -213,9 +234,11 @@ func (v View) stillHEAD(ctx context.Context, head IndexedHEAD) error {
 	if err != nil {
 		return err
 	}
+
 	if commit, ok := resolveHEAD(repos, head.Repo); !ok || commit != head.Commit {
 		return ErrNotFound
 	}
+
 	return nil
 }
 
@@ -223,17 +246,22 @@ func resolveHEAD(repos []Repo, repo string) (string, bool) {
 	if len(repos) != 1 || repos[0].Name != repo {
 		return "", false
 	}
+
 	var commit string
+
 	count := 0
+
 	for _, b := range repos[0].Branches {
 		if b.Name == headBranch {
 			commit = b.Version
 			count++
 		}
 	}
+
 	if count != 1 || !validCommitHex(commit) {
 		return "", false
 	}
+
 	return commit, true
 }
 
@@ -241,14 +269,17 @@ func validCommitHex(s string) bool {
 	if len(s) != 40 && len(s) != 64 {
 		return false
 	}
+
 	for i := range len(s) {
 		c := s[i]
 		isDigit := c >= '0' && c <= '9'
+
 		isLowerHex := c >= 'a' && c <= 'f'
 		if !isDigit && !isLowerHex {
 			return false
 		}
 	}
+
 	return true
 }
 
@@ -256,18 +287,23 @@ func validatePaths(paths []string) (map[string]struct{}, error) {
 	if len(paths) > maxPluginPaths {
 		return nil, fmt.Errorf("file search: %w: too many paths (%d > %d)", errBadRequest, len(paths), maxPluginPaths)
 	}
+
 	totalBytes := 0
+
 	set := make(map[string]struct{}, len(paths))
 	for _, p := range paths {
 		totalBytes += len(p)
 		if totalBytes > maxPluginPathBytes {
 			return nil, fmt.Errorf("file search: %w: total path bytes exceed %d", errBadRequest, maxPluginPathBytes)
 		}
+
 		if !validRelPath(p) {
 			return nil, fmt.Errorf("file search: %w: invalid path %q", errBadRequest, p)
 		}
+
 		set[p] = struct{}{}
 	}
+
 	return set, nil
 }
 
@@ -275,50 +311,68 @@ func validRelPath(p string) bool {
 	if p == "" || !utf8.ValidString(p) {
 		return false
 	}
+
 	hasForbiddenChars := strings.HasPrefix(p, "/") ||
 		strings.ContainsRune(p, '\\') ||
 		strings.ContainsFunc(p, unicode.IsControl)
 	if hasForbiddenChars {
 		return false
 	}
+
 	if path.Clean(p) != p {
 		return false
 	}
+
 	escapesRoot := p == "." || p == ".." || strings.HasPrefix(p, "../")
+
 	return !escapesRoot
 }
 
-func verifyFileSearchResult(res *zoekt.SearchResult, req FileSearchRequest, pathSet map[string]struct{}, limit int) error {
+func verifyFileSearchResult(
+	res *zoekt.SearchResult,
+	req FileSearchRequest,
+	pathSet map[string]struct{},
+	limit int,
+) error {
 	if len(res.Files) > limit {
 		return fmt.Errorf("file search: %w: zoekt returned %d files, exceeding limit %d", errBadResult, len(res.Files), limit)
 	}
+
 	totalContent := 0
+
 	for _, f := range res.Files {
 		if f.Repository != req.HEAD.Repo {
 			return fmt.Errorf("file search: %w: unexpected repository %q", errBadResult, f.Repository)
 		}
+
 		if f.Version != req.HEAD.Commit {
 			return fmt.Errorf("file search: %w: file %q version mismatch", errBadResult, f.FileName)
 		}
+
 		if _, ok := pathSet[f.FileName]; !ok {
 			return fmt.Errorf("file search: %w: unexpected path %q", errBadResult, f.FileName)
 		}
+
 		if f.SubRepositoryName != "" || f.SubRepositoryPath != "" {
 			return fmt.Errorf("file search: %w: subrepository file %q is not supported", errBadResult, f.FileName)
 		}
+
 		if len(f.Branches) > 0 && f.Branches[0] != headBranch {
 			return fmt.Errorf("file search: %w: file %q returned non-head branch %q", errBadResult, f.FileName, f.Branches[0])
 		}
+
 		if req.Annotate != nil {
 			if len(f.Content) > maxAnnotationFileBytes {
 				return fmt.Errorf("file search: %w: file %q exceeds %d bytes", errBadResult, f.FileName, maxAnnotationFileBytes)
 			}
+
 			totalContent += len(f.Content)
 			if totalContent > maxAnnotationTotalBytes {
 				return fmt.Errorf("file search: %w: total content exceeds %d bytes", errBadResult, maxAnnotationTotalBytes)
 			}
 		}
 	}
+
 	return nil
 }
 
@@ -330,6 +384,7 @@ type annotationBatch struct {
 
 func applyAnnotations(ctx context.Context, batch annotationBatch, h *Hits) error {
 	digests := make([]FileDigest, len(batch.files))
+
 	returned := make(map[string]bool, len(batch.files))
 	for i, f := range batch.files {
 		sum := sha256.Sum256(f.Content)
@@ -345,6 +400,7 @@ func applyAnnotations(ctx context.Context, batch annotationBatch, h *Hits) error
 	if err != nil {
 		return err
 	}
+
 	for p := range annotationsByFile {
 		if !returned[p] {
 			return fmt.Errorf("file search: %w: unrequested path %q", errBadAnnotation, p)
@@ -356,9 +412,17 @@ func applyAnnotations(ctx context.Context, batch annotationBatch, h *Hits) error
 		if len(annotations) == 0 {
 			continue
 		}
+
 		if len(annotations) > maxAnnotationsPerFile {
-			return fmt.Errorf("file search: %w: too many for %q (%d > %d)", errBadAnnotation, f.FileName, len(annotations), maxAnnotationsPerFile)
+			return fmt.Errorf(
+				"file search: %w: too many for %q (%d > %d)",
+				errBadAnnotation,
+				f.FileName,
+				len(annotations),
+				maxAnnotationsPerFile,
+			)
 		}
+
 		added, err := mergeFileAnnotations(
 			&h.Files[i],
 			f.Content,
@@ -368,8 +432,10 @@ func applyAnnotations(ctx context.Context, batch annotationBatch, h *Hits) error
 		if err != nil {
 			return err
 		}
+
 		h.MatchCount += added
 	}
+
 	return nil
 }
 
@@ -385,12 +451,15 @@ func mergeFileAnnotations(file *File, content []byte, annotations []Annotation, 
 	added := 0
 
 	for _, a := range annotations {
-		if err := validateAnnotation(a, content); err != nil {
+		err := validateAnnotation(a, content)
+		if err != nil {
 			return 0, fmt.Errorf("file search: %s: %w", file.Path, err)
 		}
+
 		if seenAnnotation[a] {
 			continue
 		}
+
 		seenAnnotation[a] = true
 
 		lineNum, text, before, after := extractLineWithContext(content, a.Start, contextLines)
@@ -398,17 +467,22 @@ func mergeFileAnnotations(file *File, content []byte, annotations []Annotation, 
 			if merged[idx].Kind == "" && a.Kind != "" {
 				merged[idx].Kind = a.Kind
 			}
+
 			continue
 		}
+
 		annotatedLineIdx[lineNum] = len(merged)
 
 		if existing, exists := lexicalByLine[lineNum]; exists {
 			if existing.Kind == "" && a.Kind != "" {
 				existing.Kind = a.Kind
 			}
+
 			merged = append(merged, existing)
+
 			continue
 		}
+
 		merged = append(merged, Match{
 			Line:   lineNum,
 			Text:   text,
@@ -424,7 +498,9 @@ func mergeFileAnnotations(file *File, content []byte, annotations []Annotation, 
 			merged = append(merged, m)
 		}
 	}
+
 	file.Matches = merged
+
 	return added, nil
 }
 
@@ -433,17 +509,21 @@ func validateAnnotation(a Annotation, content []byte) error {
 	if !isValidRange {
 		return fmt.Errorf("%w: range [%d,%d) out of bounds for %d bytes", errBadAnnotation, a.Start, a.End, len(content))
 	}
+
 	if bytes.ContainsAny(content[a.Start:a.End], "\r\n") {
 		return fmt.Errorf("%w: range [%d,%d) must be single-line", errBadAnnotation, a.Start, a.End)
 	}
+
 	if len(a.Kind) > maxAnnotationKindBytes {
 		return fmt.Errorf("%w: kind exceeds %d bytes", errBadAnnotation, maxAnnotationKindBytes)
 	}
+
 	for i := range len(a.Kind) {
 		if !validAnnotationKindByte(a.Kind[i]) {
 			return fmt.Errorf("%w: kind %q contains invalid character", errBadAnnotation, a.Kind)
 		}
 	}
+
 	return nil
 }
 
@@ -452,6 +532,7 @@ func validAnnotationKindByte(c byte) bool {
 	isUpper := c >= 'A' && c <= 'Z'
 	isDigit := c >= '0' && c <= '9'
 	isPunct := c == '_' || c == '.' || c == '-'
+
 	return isLower || isUpper || isDigit || isPunct
 }
 
@@ -461,39 +542,49 @@ func extractLineWithContext(content []byte, offset, contextLines int) (int, stri
 	lineNum := 1 + bytes.Count(prefix, nl)
 
 	prevLines, _, hasPrev := bytes.CutLast(prefix, nl)
+
 	lineStart := 0
 	if hasPrev {
 		lineStart = len(prevLines) + 1
 	}
+
 	lineSuffix, rest, _ := bytes.Cut(content[offset:], nl)
 	lineEnd := offset + len(lineSuffix)
+
 	text := annotationLineText(content[lineStart:lineEnd])
 	if contextLines <= 0 {
 		return lineNum, text, nil, nil
 	}
 
 	var before, after []string
+
 	for range contextLines {
 		if !hasPrev {
 			break
 		}
+
 		var line []byte
+
 		prevLines, line, hasPrev = bytes.CutLast(prevLines, nl)
 		if !hasPrev {
 			line = prevLines
 		}
+
 		before = append(before, annotationLineText(line))
 	}
+
 	slices.Reverse(before)
 
 	for range contextLines {
 		if len(rest) == 0 {
 			break
 		}
+
 		line, tail, _ := bytes.Cut(rest, nl)
 		after = append(after, annotationLineText(line))
 		rest = tail
 	}
+
 	return lineNum, text, before, after
 }
 
@@ -504,10 +595,13 @@ func annotationLineText(b []byte) string {
 		for cut > 0 && !utf8.RuneStart(b[cut]) {
 			cut--
 		}
+
 		b = b[:cut]
 	}
+
 	if !utf8.Valid(b) {
 		return strings.ToValidUTF8(string(b), "\uFFFD")
 	}
+
 	return string(b)
 }

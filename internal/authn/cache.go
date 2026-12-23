@@ -35,24 +35,30 @@ func newCache(next verifier, ttl time.Duration) *cache {
 }
 
 func (c *cache) verify(ctx context.Context, token string) (identity, error) {
-	if err := ctx.Err(); err != nil {
+	err := ctx.Err()
+	if err != nil {
 		return identity{}, err
 	}
+
 	key := sha256.Sum256([]byte(token))
 	if id, ok := c.get(key, time.Now()); ok {
 		return id, nil
 	}
+
 	result := c.group.DoChan(string(key[:]), func() (any, error) {
 		// Another lookup may have filled the cache since the initial read.
 		if id, ok := c.get(key, time.Now()); ok {
 			return id, nil
 		}
+
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), verifyTimeout)
 		defer cancel()
+
 		id, err := c.next.verify(ctx, token)
 		if err == nil {
 			c.put(key, id, time.Now())
 		}
+
 		return id, err
 	})
 	select {
@@ -60,6 +66,7 @@ func (c *cache) verify(ctx context.Context, token string) (identity, error) {
 		return identity{}, ctx.Err()
 	case res := <-result:
 		id, _ := res.Val.(identity)
+
 		return id, res.Err
 	}
 }
@@ -67,7 +74,9 @@ func (c *cache) verify(ctx context.Context, token string) (identity, error) {
 func (c *cache) get(key [sha256.Size]byte, now time.Time) (identity, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
 	e, ok := c.entries[key]
+
 	return e.id, ok && now.Before(e.until)
 }
 
@@ -78,11 +87,14 @@ func (c *cache) put(key [sha256.Size]byte, id identity, now time.Time) {
 	if id.expires.Before(until) {
 		until = id.expires
 	}
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
 	if now.Sub(c.swept) >= c.ttl {
 		maps.DeleteFunc(c.entries, func(_ [sha256.Size]byte, e entry) bool { return !now.Before(e.until) })
 		c.swept = now
 	}
+
 	c.entries[key] = entry{id: id, until: until}
 }

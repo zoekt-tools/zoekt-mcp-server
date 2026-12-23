@@ -35,17 +35,21 @@ func NewUserAuth(cfg *config.GitHub, hc *http.Client, logger *slog.Logger) (*Use
 	if l == nil {
 		return nil, fmt.Errorf("%w: identity.link is not set", errConfig)
 	}
+
 	base, err := url.Parse(cfg.APIURL)
 	if err != nil {
 		return nil, fmt.Errorf("github apiURL: %w", err)
 	}
+
 	secret, err := l.GitHub.ClientSecret.Load()
 	if err != nil {
 		return nil, err
 	}
+
 	if hc == nil {
 		hc = &http.Client{Timeout: requestTimeout}
 	}
+
 	return &UserAuth{
 		clientID: l.GitHub.ClientID,
 		secret:   string(secret),
@@ -74,13 +78,18 @@ func (a *UserAuth) Identify(ctx context.Context, code, verifier, redirectURI str
 		return Account{}, err
 	}
 	defer a.revoke(ctx, token)
+
 	var u ghUser
-	if _, err := a.api.do(ctx, http.MethodGet, a.api.url("/user", nil), "Bearer "+token, &u); err != nil {
+
+	_, err = a.api.do(ctx, http.MethodGet, a.api.url("/user", nil), "Bearer "+token, &u)
+	if err != nil {
 		return Account{}, err
 	}
+
 	if u.ID <= 0 || u.Login == "" {
 		return Account{}, fmt.Errorf("github: GET /user: %w: no id or login in the answer", errUnexpectedResponse)
 	}
+
 	return Account(u), nil
 }
 
@@ -96,32 +105,41 @@ func (a *UserAuth) exchange(ctx context.Context, code, verifier, redirectURI str
 		"client_id": {a.clientID}, "client_secret": {a.secret}, "code": {code},
 		"redirect_uri": {redirectURI}, "code_verifier": {verifier},
 	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.web+exchangePath, strings.NewReader(form.Encode()))
 	if err != nil {
 		return "", fmt.Errorf("github: %w", err)
 	}
+
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "zoekt-mcp-server")
+
 	resp, err := a.api.hc.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("github: POST %s: %w", exchangePath, err)
 	}
+
 	defer func() { _ = resp.Body.Close() }()
+
 	var answer struct {
 		AccessToken string `json:"access_token"`
 		Error       string `json:"error"`
 	}
+
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("github: POST %s: %w: %d", exchangePath, errUnexpectedResponse, resp.StatusCode)
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxExchangeBodyBytes)).Decode(&answer); err != nil {
+
+	err = json.NewDecoder(io.LimitReader(resp.Body, maxExchangeBodyBytes)).Decode(&answer)
+	if err != nil {
 		return "", fmt.Errorf("github: POST %s: decode: %w", exchangePath, err)
 	}
 	// GitHub answers a bad code with 200 and an error field.
 	if answer.Error != "" || answer.AccessToken == "" {
 		return "", fmt.Errorf("github: POST %s: %w: %.64q", exchangePath, errCodeRefused, answer.Error)
 	}
+
 	return answer.AccessToken, nil
 }
 
@@ -130,17 +148,22 @@ func (a *UserAuth) exchange(ctx context.Context, code, verifier, redirectURI str
 func (a *UserAuth) revoke(ctx context.Context, token string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestTimeout)
 	defer cancel()
+
 	body, err := json.Marshal(map[string]string{"access_token": token})
+
 	var req *http.Request
+
 	if err == nil {
 		path := "/applications/" + url.PathEscape(a.clientID) + "/token"
 		req, err = http.NewRequestWithContext(ctx, http.MethodDelete, a.api.url(path, nil), bytes.NewReader(body))
 	}
+
 	if err == nil {
 		req.Header.Set("Content-Type", "application/json")
 		req.SetBasicAuth(a.clientID, a.secret)
 		_, err = a.api.send(req, req.Header.Get("Authorization"), nil)
 	}
+
 	if err != nil {
 		a.logger.WarnContext(ctx, "github user token not revoked", "error", err)
 	}

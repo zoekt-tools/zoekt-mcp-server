@@ -75,5 +75,6 @@ const callIDBytes = 8
 func newCallID() string {
 	b := make([]byte, callIDBytes)
 	_, _ = rand.Read(b)
+
 	return hex.EncodeToString(b)
 }

@@ -18,22 +18,27 @@ func Only(names ...string) Scope {
 	if len(names) == 0 {
 		return Scope{}
 	}
+
 	repos := make(map[string]bool, len(names))
 	for _, n := range names {
 		repos[n] = true
 	}
+
 	return Scope{sets: []map[string]bool{repos}}
 }
 
 // Union combines scopes while sharing their immutable repository sets.
 func Union(scopes ...Scope) Scope {
 	var u Scope
+
 	for _, s := range scopes {
 		if s.all {
 			return All()
 		}
+
 		u.sets = append(u.sets, s.sets...)
 	}
+
 	return u
 }
 
@@ -42,11 +47,13 @@ func (s Scope) Contains(repo string) bool {
 	if s.all {
 		return true
 	}
+
 	for _, set := range s.sets {
 		if set[repo] {
 			return true
 		}
 	}
+
 	return false
 }
 
@@ -61,6 +68,7 @@ func (s Scope) restrict(q query.Q) query.Q {
 	if s.all {
 		return q
 	}
+
 	if len(s.sets) == 1 {
 		return query.NewAnd(&query.RepoSet{Set: s.sets[0]}, q)
 	}
@@ -70,5 +78,6 @@ func (s Scope) restrict(q query.Q) query.Q {
 	for i, set := range s.sets {
 		sets[i] = &query.RepoSet{Set: set}
 	}
+
 	return query.NewAnd(query.NewOr(sets...), q)
 }

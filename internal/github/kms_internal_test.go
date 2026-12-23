@@ -27,34 +27,44 @@ func (fn kmsRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { retu
 func TestKMSAppInstallationToken(t *testing.T) {
 	t.Parallel()
 	gh := githubtest.Serve(t, 100, githubtest.Org{Login: "example-org"})
+
 	privateKey, err := jwt.ParseRSAPrivateKeyFromPEM(gh.AppKey)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	var signs int
+
 	kms := googleKMSKey{
 		version: testKMSVersion,
 		hc: &http.Client{Transport: kmsRoundTrip(func(r *http.Request) (*http.Response, error) {
 			signs++
+
 			want := "https://cloudkms.googleapis.com/v1/" + testKMSVersion + ":asymmetricSign"
 			if r.Method != http.MethodPost || r.URL.String() != want {
 				t.Fatalf("KMS request = %s %s, want POST %s", r.Method, r.URL, want)
 			}
+
 			var request struct {
 				Digest   map[string][]byte `json:"digest"`
 				Checksum uint32            `json:"digestCrc32c,string"`
 			}
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+
+			err := json.NewDecoder(r.Body).Decode(&request)
+			if err != nil {
 				t.Fatal(err)
 			}
+
 			digest := request.Digest["sha256"]
 			if len(digest) != sha256.Size || request.Checksum != crc32c(digest) {
 				t.Fatal("KMS request lacks a valid SHA-256 digest and CRC32C checksum")
 			}
+
 			signature, err := rsa.SignPKCS1v15(rand.Reader, privateKey, crypto.SHA256, digest)
 			if err != nil {
 				t.Fatal(err)
 			}
+
 			body, err := json.Marshal(struct {
 				Signature []byte `json:"signature"`
 				Checksum  uint32 `json:"signatureCrc32c,string"`
@@ -64,18 +74,28 @@ func TestKMSAppInstallationToken(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body))}, nil
 		})},
 	}
+
 	base, err := url.Parse(gh.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := &app{id: githubtest.AppID, sign: kms.sign, api: &client{base: base, hc: http.DefaultClient}, tokens: map[string]installationToken{}}
+
+	a := &app{
+		id:     githubtest.AppID,
+		sign:   kms.sign,
+		api:    &client{base: base, hc: http.DefaultClient},
+		tokens: map[string]installationToken{},
+	}
+
 	first, err := a.auth(t.Context(), "example-org")
 	if err != nil || !strings.HasPrefix(first, "Bearer ") {
 		t.Fatalf("install token request failed: %v", err)
 	}
+
 	second, err := a.auth(t.Context(), "example-org")
 	if err != nil || first != second || signs != 1 {
 		t.Fatalf("install token was not reused: signing requests = %d, error = %v", signs, err)
@@ -84,6 +104,7 @@ func TestKMSAppInstallationToken(t *testing.T) {
 
 func TestKMSSigningRejectsAnInvalidResponse(t *testing.T) {
 	t.Parallel()
+
 	for _, tc := range []struct {
 		name   string
 		status int
@@ -96,9 +117,14 @@ func TestKMSSigningRejectsAnInvalidResponse(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			k := googleKMSKey{version: testKMSVersion, hc: &http.Client{Transport: kmsRoundTrip(func(*http.Request) (*http.Response, error) {
-				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
-			})}}
+
+			k := googleKMSKey{
+				version: testKMSVersion,
+				hc: &http.Client{Transport: kmsRoundTrip(func(*http.Request) (*http.Response, error) {
+					return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+				})},
+			}
+
 			signature, err := k.sign(t.Context(), sha256.Sum256([]byte("jwt signing input")))
 			if signature != nil || err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("sign returned a signature or an unexpected error: %v", err)

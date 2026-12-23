@@ -28,21 +28,27 @@ func (f *fakeVerifier) verify(ctx context.Context, _ string) (identity, error) {
 	f.mu.Lock()
 	f.calls++
 	f.mu.Unlock()
+
 	if f.hold != nil {
 		<-f.hold
-		if err := ctx.Err(); err != nil {
+
+		err := ctx.Err()
+		if err != nil {
 			return identity{}, err
 		}
 	}
+
 	if f.err != nil {
 		return identity{}, f.err
 	}
+
 	return identity{caller: alice, expires: time.Now().Add(f.lifetime)}, nil
 }
 
 func (f *fakeVerifier) count() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
 	return f.calls
 }
 
@@ -51,27 +57,35 @@ func TestCacheSharesOneLookupForConcurrentMisses(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := &fakeVerifier{lifetime: time.Hour, hold: make(chan struct{})}
 		c := newCache(f, 5*time.Minute)
+
 		first, cancelFirst := context.WithCancel(t.Context())
 		defer cancelFirst()
+
 		release := sync.OnceFunc(func() { close(f.hold) })
 		defer release()
+
 		firstResult := make(chan error, 1)
+
 		var wg sync.WaitGroup
 		wg.Go(func() {
 			_, err := c.verify(first, "token")
 			firstResult <- err
 		})
 		synctest.Wait()
+
 		for range 9 {
 			wg.Go(func() {
-				if id, err := c.verify(t.Context(), "token"); err != nil || id.caller != alice {
+				id, err := c.verify(t.Context(), "token")
+				if err != nil || id.caller != alice {
 					t.Errorf("got %v, %v, want alice", id, err)
 				}
 			})
 		}
+
 		synctest.Wait()
 		cancelFirst()
 		synctest.Wait()
+
 		select {
 		case err := <-firstResult:
 			if !errors.Is(err, context.Canceled) {
@@ -80,8 +94,10 @@ func TestCacheSharesOneLookupForConcurrentMisses(t *testing.T) {
 		default:
 			t.Error("canceled waiter still blocked on the shared lookup")
 		}
+
 		release()
 		wg.Wait()
+
 		if n := f.count(); n != 1 {
 			t.Errorf("10 concurrent misses made %d lookups, want 1", n)
 		}
@@ -90,6 +106,7 @@ func TestCacheSharesOneLookupForConcurrentMisses(t *testing.T) {
 
 func TestCacheEntryEndsAtTheEarlierOfTTLAndExpiry(t *testing.T) {
 	t.Parallel()
+
 	for _, tt := range []struct {
 		name     string
 		lifetime time.Duration
@@ -102,18 +119,26 @@ func TestCacheEntryEndsAtTheEarlierOfTTLAndExpiry(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				f := &fakeVerifier{lifetime: tt.lifetime}
+
 				c := newCache(f, 5*time.Minute)
 				for range 2 {
-					if _, err := c.verify(t.Context(), "token"); err != nil {
+					_, err := c.verify(t.Context(), "token")
+					if err != nil {
 						t.Fatal(err)
 					}
 				}
+
 				time.Sleep(tt.cached - time.Second)
-				if _, err := c.verify(t.Context(), "token"); err != nil || f.count() != 1 {
+
+				_, err := c.verify(t.Context(), "token")
+				if err != nil || f.count() != 1 {
 					t.Fatalf("before %v: %d lookups, %v, want 1", tt.cached, f.count(), err)
 				}
+
 				time.Sleep(time.Second)
-				if _, err := c.verify(t.Context(), "token"); err != nil || f.count() != 2 {
+
+				_, err = c.verify(t.Context(), "token")
+				if err != nil || f.count() != 2 {
 					t.Errorf("at %v: %d lookups, %v, want 2", tt.cached, f.count(), err)
 				}
 			})
@@ -123,18 +148,23 @@ func TestCacheEntryEndsAtTheEarlierOfTTLAndExpiry(t *testing.T) {
 
 func TestCacheDoesNotRememberFailures(t *testing.T) {
 	t.Parallel()
+
 	for _, err := range []error{invalid("expired"), errUnavailable} {
 		f := &fakeVerifier{err: err}
+
 		c := newCache(f, 5*time.Minute)
 		for range 2 {
-			if _, got := c.verify(t.Context(), "token"); !errors.Is(got, err) {
+			_, got := c.verify(t.Context(), "token")
+			if !errors.Is(got, err) {
 				t.Errorf("got %v, want %v", got, err)
 			}
 		}
+
 		if f.count() != 2 {
 			t.Errorf("%v: %d lookups for 2 calls, want 2", err, f.count())
 		}
 	}
+
 	if !errors.Is(invalid("expired"), auth.ErrInvalidToken) || errors.Is(errUnavailable, auth.ErrInvalidToken) {
 		t.Error("invalid must wrap auth.ErrInvalidToken and errUnavailable must not")
 	}

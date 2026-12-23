@@ -65,10 +65,12 @@ type Server struct {
 // Serve starts the test storage server and stops it during test cleanup.
 func Serve(tb testing.TB) *Server {
 	tb.Helper()
+
 	s := &Server{objects: map[string]object{}, generation: 1764316800000000}
 	ts := httptest.NewServer(s)
 	tb.Cleanup(ts.Close)
 	s.URL = ts.URL
+
 	return s
 }
 
@@ -76,6 +78,7 @@ func Serve(tb testing.TB) *Server {
 // endpoint is the fake and returns its path, for GOOGLE_APPLICATION_CREDENTIALS.
 func (s *Server) Credentials(tb testing.TB) string {
 	tb.Helper()
+
 	raw, err := json.Marshal(map[string]string{
 		"type": "authorized_user", "client_id": "fake-client", "client_secret": "fake-secret",
 		"refresh_token": RefreshToken, "token_uri": s.URL + "/token",
@@ -83,10 +86,14 @@ func (s *Server) Credentials(tb testing.TB) string {
 	if err != nil {
 		tb.Fatal(err)
 	}
+
 	path := filepath.Join(tb.TempDir(), "application_default_credentials.json")
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
+
+	err = os.WriteFile(path, raw, 0o600)
+	if err != nil {
 		tb.Fatal(err)
 	}
+
 	return path
 }
 
@@ -94,7 +101,9 @@ func (s *Server) Credentials(tb testing.TB) string {
 func (s *Server) Object(bucket, name string) ([]byte, int64, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	o, ok := s.objects[bucket+"/"+name]
+
 	return o.data, o.generation, ok
 }
 
@@ -102,6 +111,7 @@ func (s *Server) Object(bucket, name string) ([]byte, int64, bool) {
 func (s *Server) Put(bucket, name string, data []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	s.put(bucket+"/"+name, data)
 }
 
@@ -109,6 +119,7 @@ func (s *Server) Put(bucket, name string, data []byte) {
 func (s *Server) Delete(bucket, name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	delete(s.objects, bucket+"/"+name)
 }
 
@@ -116,6 +127,7 @@ func (s *Server) Delete(bucket, name string) {
 func (s *Server) Fail(f Fault) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	s.faults = append(s.faults, &f)
 }
 
@@ -123,24 +135,29 @@ func (s *Server) Fail(f Fault) {
 func (s *Server) Requests() []Request {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	return append([]Request(nil), s.requests...)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/token" {
 		s.token(w, r)
+
 		return
 	}
+
 	rec := &recorder{ResponseWriter: w, status: http.StatusOK}
 	s.storage(rec, r)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	s.requests = append(s.requests, Request{Method: r.Method, URL: r.URL, Status: rec.status})
 }
 
 func (s *Server) put(key string, data []byte) int64 {
 	s.generation++
 	s.objects[key] = object{data: append([]byte(nil), data...), generation: s.generation}
+
 	return s.generation
 }
 
@@ -150,12 +167,16 @@ func (s *Server) storage(w http.ResponseWriter, r *http.Request) {
 		if wait(r, f.Delay) {
 			fail(w, f.Status, "injected fault")
 		}
+
 		return
 	}
+
 	if r.Header.Get("Authorization") != "Bearer "+Token {
 		fail(w, http.StatusUnauthorized, "Invalid Credentials")
+
 		return
 	}
+
 	parts := strings.Split(strings.TrimPrefix(r.URL.EscapedPath(), "/"), "/")
 	switch {
 	case r.Method == http.MethodGet && matchPath(parts, "storage", "v1", "b", "*", "o", "*"):
@@ -173,25 +194,32 @@ func matchPath(parts []string, pattern ...string) bool {
 	if len(parts) != len(pattern) {
 		return false
 	}
+
 	for i, p := range pattern {
 		if p != "*" && p != parts[i] {
 			return false
 		}
 	}
+
 	return true
 }
 
 func (s *Server) serveDownload(w http.ResponseWriter, r *http.Request, rawBucket, rawName string, delay time.Duration) {
 	if r.URL.Query().Get("alt") != "media" {
 		fail(w, http.StatusBadRequest, "this fake serves only alt=media")
+
 		return
 	}
+
 	bucket, err1 := url.PathUnescape(rawBucket)
+
 	name, err2 := url.PathUnescape(rawName)
 	if err1 != nil || err2 != nil {
 		fail(w, http.StatusBadRequest, "bad path")
+
 		return
 	}
+
 	s.download(w, r, bucket+"/"+name, delay)
 }
 
@@ -199,13 +227,17 @@ func (s *Server) serveUpload(w http.ResponseWriter, r *http.Request, rawBucket s
 	q := r.URL.Query()
 	if q.Get("uploadType") != "media" || q.Get("name") == "" {
 		fail(w, http.StatusBadRequest, "this fake serves only uploadType=media with a name")
+
 		return
 	}
+
 	bucket, err := url.PathUnescape(rawBucket)
 	if err != nil {
 		fail(w, http.StatusBadRequest, "bad path")
+
 		return
 	}
+
 	if wait(r, delay) {
 		s.upload(w, r, bucket, q.Get("name"), q)
 	}
@@ -224,17 +256,21 @@ func wait(r *http.Request, d time.Duration) bool {
 func (s *Server) fault(method string) Fault {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	for i, f := range s.faults {
 		if f.Method != method {
 			continue
 		}
+
 		if f.Times > 0 {
 			if f.Times--; f.Times == 0 {
 				s.faults = append(s.faults[:i:i], s.faults[i+1:]...)
 			}
 		}
+
 		return *f
 	}
+
 	return Fault{}
 }
 
@@ -244,13 +280,17 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, key string, de
 	s.mu.Lock()
 	o, ok := s.objects[key]
 	s.mu.Unlock()
+
 	if !wait(r, delay) {
 		return
 	}
+
 	if !ok {
 		fail(w, http.StatusNotFound, "No such object: "+key)
+
 		return
 	}
+
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Goog-Generation", strconv.FormatInt(o.generation, 10))
 	_, _ = w.Write(o.data)
@@ -260,32 +300,44 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, bucket, name str
 	data, err := io.ReadAll(r.Body)
 	if err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
+
 		return
 	}
+
 	key := bucket + "/" + name
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	if raw, ok := q["ifGenerationMatch"]; ok {
 		want, err := strconv.ParseInt(raw[0], 10, 64)
 		if err != nil {
 			fail(w, http.StatusBadRequest, "bad ifGenerationMatch")
+
 			return
 		}
+
 		if s.objects[key].generation != want {
 			fail(w, http.StatusPreconditionFailed, "At least one of the pre-conditions you specified did not hold.")
+
 			return
 		}
 	}
+
 	gen := s.put(key, data)
+
 	w.Header().Set("Content-Type", "application/json")
 	writeJSON(w, map[string]string{"bucket": bucket, "name": name, "generation": strconv.FormatInt(gen, 10)})
 }
 
 func (s *Server) token(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil || r.PostForm.Get("grant_type") != "refresh_token" || r.PostForm.Get("refresh_token") != RefreshToken {
+	err := r.ParseForm()
+	if err != nil || r.PostForm.Get("grant_type") != "refresh_token" || r.PostForm.Get("refresh_token") != RefreshToken {
 		fail(w, http.StatusBadRequest, "invalid_grant")
+
 		return
 	}
+
 	w.Header().Set("Content-Type", "application/json")
 	writeJSON(w, map[string]any{"access_token": Token, "token_type": "Bearer", "expires_in": 3600})
 }
@@ -297,7 +349,8 @@ func fail(w http.ResponseWriter, status int, msg string) {
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
-	if err := json.NewEncoder(w).Encode(v); err != nil {
+	err := json.NewEncoder(w).Encode(v)
+	if err != nil {
 		panic(http.ErrAbortHandler)
 	}
 }

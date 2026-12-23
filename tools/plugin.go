@@ -113,6 +113,7 @@ type PluginTool struct {
 // are strings.
 func (pt PluginTool) Validate() error {
 	_, err := resolvePluginTool(pt)
+
 	return err
 }
 
@@ -127,29 +128,40 @@ func buildPluginTools(plugins []PluginTool) ([]tool, error) {
 	if len(plugins) == 0 {
 		return nil, nil
 	}
+
 	var errs []error
+
 	seen := make(map[Tool]bool, len(plugins))
+
 	out := make([]tool, 0, len(plugins))
 	for i, pt := range plugins {
 		label := fmt.Sprintf("tools: plugin[%d]", i)
 		if pt.Name != "" {
 			label = fmt.Sprintf("tools: plugin %q", pt.Name)
 		}
+
 		resolved, err := resolvePluginTool(pt)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", label, err))
+
 			continue
 		}
+
 		if seen[pt.Name] {
 			errs = append(errs, fmt.Errorf("%s: %w: duplicate tool name", label, errInvalidPluginTool))
+
 			continue
 		}
+
 		seen[pt.Name] = true
 		out = append(out, makePluginTool(pt, resolved))
 	}
-	if err := errors.Join(errs...); err != nil {
+
+	err := errors.Join(errs...)
+	if err != nil {
 		return nil, err
 	}
+
 	return out, nil
 }
 
@@ -159,40 +171,59 @@ func resolvePluginTool(pt PluginTool) (*jsonschema.Resolved, error) {
 	if !pluginToolNameRE.MatchString(string(pt.Name)) {
 		return nil, fmt.Errorf("%w: name must match ^[a-z][a-z0-9_]{0,63}$", errInvalidPluginTool)
 	}
+
 	if IsReserved(pt.Name) {
 		return nil, fmt.Errorf("%w: name is reserved", errInvalidPluginTool)
 	}
+
 	if pt.PreSearch == nil {
 		return nil, fmt.Errorf("%w: pre-search is required", errInvalidPluginTool)
 	}
+
 	if pt.InputSchema == nil {
 		return nil, fmt.Errorf("%w: input schema is required", errInvalidPluginTool)
 	}
+
 	if pt.InputSchema.Type != "object" {
 		return nil, fmt.Errorf("%w: input schema must have type \"object\"", errInvalidPluginTool)
 	}
+
 	resolved, err := pt.InputSchema.Resolve(nil)
 	if err != nil {
 		return nil, fmt.Errorf("%w: invalid input schema: %w", errInvalidPluginTool, err)
 	}
+
 	if pt.RepoArg == "" {
 		return nil, fmt.Errorf("%w: repo arg is required", errInvalidPluginTool)
 	}
+
 	repoProp := pt.InputSchema.Properties[pt.RepoArg]
 	isStringRepo := repoProp != nil && repoProp.Type == "string"
+
 	isRequiredRepo := slices.Contains(pt.InputSchema.Required, pt.RepoArg)
 	if !isStringRepo || !isRequiredRepo {
-		return nil, fmt.Errorf("%w: repo arg %q must name a required string property in input schema", errInvalidPluginTool, pt.RepoArg)
+		return nil, fmt.Errorf(
+			"%w: repo arg %q must name a required string property in input schema",
+			errInvalidPluginTool,
+			pt.RepoArg,
+		)
 	}
+
 	if pt.RevisionArg != "" {
 		if pt.RevisionArg == pt.RepoArg {
 			return nil, fmt.Errorf("%w: revision arg must differ from repo arg", errInvalidPluginTool)
 		}
+
 		revProp := pt.InputSchema.Properties[pt.RevisionArg]
 		if revProp == nil || revProp.Type != "string" {
-			return nil, fmt.Errorf("%w: revision arg %q must name a string property in input schema", errInvalidPluginTool, pt.RevisionArg)
+			return nil, fmt.Errorf(
+				"%w: revision arg %q must name a string property in input schema",
+				errInvalidPluginTool,
+				pt.RevisionArg,
+			)
 		}
 	}
+
 	return resolved, nil
 }
 
@@ -204,6 +235,7 @@ type pluginRunner struct {
 func makePluginTool(pt PluginTool, resolved *jsonschema.Resolved) tool {
 	openWorld := false
 	runner := pluginRunner{tool: pt, resolved: resolved}
+
 	return tool{
 		name: pt.Name,
 		def: &mcp.Tool{
@@ -222,6 +254,7 @@ func (p pluginRunner) run(ctx context.Context, c call, args json.RawMessage) (re
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		args = json.RawMessage("{}")
 	}
+
 	repo, revision, err := p.repoArgs(args)
 	if err != nil {
 		return reply{}, err
@@ -231,6 +264,7 @@ func (p pluginRunner) run(ctx context.Context, c call, args json.RawMessage) (re
 	if errors.Is(err, index.ErrNotFound) {
 		return reply{}, fixable("no indexed repository %s at HEAD; list_repos shows the repository names", echo(repo))
 	}
+
 	if err != nil {
 		return reply{}, err
 	}
@@ -245,19 +279,23 @@ func (p pluginRunner) run(ctx context.Context, c call, args json.RawMessage) (re
 	}
 
 	req := p.fileSearchRequest(head, args, res)
+
 	hits, err := c.index.SearchFiles(ctx, req, index.Want{Files: c.limits.Files, ContextLines: contextLines})
 	if errors.Is(err, index.ErrNotFound) {
 		return reply{}, fixable("the indexed HEAD of %s changed during the search; retry the call", echo(head.Repo))
 	}
+
 	if err != nil {
 		return reply{}, err
 	}
 
 	notes := pluginNotes(res.Partial, res.Notes)
+
 	out := renderHits(hits, c.limits, c.limits.MatchesPerFile, notes...)
 	if res.Partial {
 		out.facts.Truncated = true
 	}
+
 	return out, nil
 }
 
@@ -265,24 +303,35 @@ func (p pluginRunner) run(ctx context.Context, c call, args json.RawMessage) (re
 // repository and revision arguments.
 func (p pluginRunner) repoArgs(args json.RawMessage) (string, string, error) {
 	var m map[string]any
-	if err := json.Unmarshal(args, &m); err != nil {
+
+	err := json.Unmarshal(args, &m)
+	if err != nil {
 		return "", "", fixable("invalid arguments: want a JSON object")
 	}
-	if err := p.resolved.Validate(m); err != nil {
+
+	err = p.resolved.Validate(m)
+	if err != nil {
 		return "", "", fixable("invalid arguments: %v", err)
 	}
+
 	repo, _ := m[p.tool.RepoArg].(string)
 	if strings.TrimSpace(repo) == "" {
 		return "", "", fixable("%s is required", p.tool.RepoArg)
 	}
+
 	var revision string
 	if p.tool.RevisionArg != "" {
 		revision, _ = m[p.tool.RevisionArg].(string)
 	}
+
 	return repo, revision, nil
 }
 
-func (p pluginRunner) fileSearchRequest(head index.IndexedHEAD, args json.RawMessage, res PreSearchResult) index.FileSearchRequest {
+func (p pluginRunner) fileSearchRequest(
+	head index.IndexedHEAD,
+	args json.RawMessage,
+	res PreSearchResult,
+) index.FileSearchRequest {
 	req := index.FileSearchRequest{
 		HEAD:     head,
 		Paths:    res.Paths,
@@ -299,6 +348,7 @@ func (p pluginRunner) fileSearchRequest(head index.IndexedHEAD, args json.RawMes
 			})
 		}
 	}
+
 	return req
 }
 
@@ -307,24 +357,29 @@ func pluginNotes(partial bool, raw []string) []string {
 	if partial {
 		notes = append(notes, "The plugin returned partial results, so matches may be incomplete.")
 	}
+
 	added := 0
 	for _, n := range raw {
 		if added >= maxPluginNotes {
 			break
 		}
+
 		clean := sanitizeLine(n, maxPluginNoteBytes)
 		if clean == "" {
 			continue
 		}
+
 		notes = append(notes, clean)
 		added++
 	}
+
 	return notes
 }
 
 func sanitizeLine(s string, maxBytes int) string {
 	var b strings.Builder
 	b.Grow(min(len(s), maxBytes))
+
 	for _, r := range s {
 		switch {
 		case r == '\r':
@@ -335,9 +390,11 @@ func sanitizeLine(s string, maxBytes int) string {
 			b.WriteRune(r)
 		}
 	}
+
 	clean := strings.TrimSpace(b.String())
 	if clean == "" {
 		return ""
 	}
+
 	return cutLine(clean, maxBytes)
 }

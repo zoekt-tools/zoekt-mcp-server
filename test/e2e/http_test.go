@@ -17,16 +17,20 @@ const clientID = "1234567890-e2e.apps.googleusercontent.com"
 
 func freeAddr(t *testing.T) string {
 	t.Helper()
+
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	defer func() { _ = ln.Close() }()
+
 	return ln.Addr().String()
 }
 
 func waitReady(t *testing.T, base string, exited <-chan error, stderr *lockedBuffer) {
 	t.Helper()
+
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
@@ -34,18 +38,23 @@ func waitReady(t *testing.T, base string, exited <-chan error, stderr *lockedBuf
 			t.Fatalf("the server exited before it was ready: %v\n%s", err, stderr)
 		default:
 		}
+
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/readyz", http.NoBody)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if resp, err := http.DefaultClient.Do(req); err == nil {
+
+		resp, err := http.DefaultClient.Do(req)
+		if err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
 				return
 			}
 		}
+
 		time.Sleep(100 * time.Millisecond)
 	}
+
 	t.Fatalf("the server was not ready after 30s\n%s", stderr)
 }
 
@@ -74,24 +83,33 @@ authorization:
 `, addr, listen, base, clientID, authtest.AllowedDomain, ti.URL))
 
 	var stderr lockedBuffer
-	cmd := exec.CommandContext(t.Context(), binary, "serve", "-config", config) //nolint:gosec // The test runs the local binary specified by the fixture runner.
+
+	//nolint:gosec // The test runs the local binary specified by the fixture runner.
+	cmd := exec.CommandContext(t.Context(), binary, "serve", "-config", config)
 	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
+
+	err := cmd.Start()
+	if err != nil {
 		t.Fatal(err)
 	}
+
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
+
 	waitReady(t, base, exited, &stderr)
 
 	authtest.CheckGoogle(t, base, base, ti)
+
 	term, path := checkTools(t, authtest.Connect(t, base+"/mcp", authtest.Valid), direct)
 	if n := ti.Calls(authtest.Valid); n != 1 {
 		t.Errorf("tokeninfo saw Valid %d times over two sessions, want 1", n)
 	}
 
-	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+	err = cmd.Process.Signal(syscall.SIGTERM)
+	if err != nil {
 		t.Fatal(err)
 	}
+
 	select {
 	case err := <-exited:
 		if err != nil {
@@ -100,10 +118,12 @@ authorization:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the server did not exit within 10s of SIGTERM")
 	}
+
 	log := stderr.String()
 	if !strings.Contains(log, `"msg":"stopped"`) {
 		t.Errorf("no stopped line after SIGTERM:\n%s", log)
 	}
+
 	for _, token := range []string{authtest.Valid, authtest.OtherDomain, authtest.Revoked, authtest.Unavailable, authtest.UnavailableBody} {
 		if strings.Contains(log, token) {
 			t.Errorf("the server's log holds %q", token)
@@ -111,10 +131,22 @@ authorization:
 	}
 
 	audit := auditLines(t, log, term, path)
-	wantTools := []string{"list_repos", "list_repos", "list_repos", "list_repos", "keyword_search", "read_file", "list_files", "list_files", "keyword_search"}
+
+	wantTools := []string{
+		"list_repos",
+		"list_repos",
+		"list_repos",
+		"list_repos",
+		"keyword_search",
+		"read_file",
+		"list_files",
+		"list_files",
+		"keyword_search",
+	}
 	if len(audit) != len(wantTools) {
 		t.Fatalf("got %d audit lines for %d calls", len(audit), len(wantTools))
 	}
+
 	for i, tool := range wantTools {
 		if audit[i]["tool"] != tool || audit[i]["outcome"] != "ok" ||
 			audit[i]["caller_email"] != authtest.ValidEmail || audit[i]["caller_subject"] != authtest.ValidSubject {

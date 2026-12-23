@@ -50,19 +50,24 @@ type fakeIndex struct {
 func (f *fakeIndex) Repos(_ context.Context, match string) ([]index.Repo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
 	if f.err != nil {
 		return nil, f.err
 	}
+
 	re, err := regexp.Compile(match)
 	if err != nil {
 		return nil, fmt.Errorf("compile %q: %w", match, err)
 	}
+
 	var out []index.Repo
+
 	for _, r := range f.repos {
 		if re.MatchString(r.Name) {
 			out = append(out, r)
 		}
 	}
+
 	return out, nil
 }
 
@@ -71,6 +76,7 @@ func indexOf(names ...string) *fakeIndex {
 	for _, n := range names {
 		f.repos = append(f.repos, index.Repo{Name: n, IndexedAt: indexed})
 	}
+
 	return f
 }
 
@@ -91,21 +97,26 @@ type clock struct {
 func (c *clock) Now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
 	return c.now
 }
 
 func (c *clock) set(t time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
 	c.now = t
 }
 
 func writeSecret(t *testing.T, b []byte) config.SecretRef {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "secret")
-	if err := os.WriteFile(path, b, 0o600); err != nil {
+
+	err := os.WriteFile(path, b, 0o600)
+	if err != nil {
 		t.Fatal(err)
 	}
+
 	return config.SecretRef{File: path}
 }
 
@@ -118,6 +129,7 @@ type setup struct {
 
 func newSetup(t *testing.T, gh *githubtest.Server, idx *fakeIndex, orgs []string, edit func(*config.GitHub)) setup {
 	t.Helper()
+
 	cfg := &config.GitHub{
 		Orgs:     orgs,
 		Token:    new(writeSecret(t, []byte(githubtest.Token+"\n"))),
@@ -128,24 +140,31 @@ func newSetup(t *testing.T, gh *githubtest.Server, idx *fakeIndex, orgs []string
 	if edit != nil {
 		edit(cfg)
 	}
+
 	r, err := github.NewRefresher(t.Context(), cfg, idx, nil, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	c := &clock{now: time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)}
 	github.SetClock(r, c.Now)
+
 	return setup{gh: gh, idx: idx, clock: c, r: r}
 }
 
 func repos(t *testing.T, s setup, u github.UserID, now time.Time, candidates ...string) []string {
 	t.Helper()
+
 	g := s.r.Access(u, now)
+
 	var out []string
+
 	for _, c := range candidates {
 		if g.Scope.Contains(c) {
 			out = append(out, c)
 		}
 	}
+
 	return out
 }
 
@@ -185,19 +204,33 @@ func twoOrgs() []githubtest.Org {
 
 func TestAccess(t *testing.T) {
 	t.Parallel()
-	s := newSetup(t, githubtest.Serve(t, 100, twoOrgs()...), indexOf(everyIndexed...), []string{"example-org", "example-private"}, nil)
-	if err := s.r.Refresh(t.Context()); err != nil {
+	s := newSetup(
+		t,
+		githubtest.Serve(t, 100, twoOrgs()...),
+		indexOf(everyIndexed...),
+		[]string{"example-org", "example-private"},
+		nil,
+	)
+
+	err := s.r.Refresh(t.Context())
+	if err != nil {
 		t.Fatal(err)
 	}
+
 	now := s.clock.Now().Add(time.Minute)
 	org := []string{"github.com/example-org/api", "github.com/Example-Org/Web"}
+
 	tests := []struct {
 		name string
 		user github.UserID
 		want []string
 	}{
 		{name: "member of an every-member org", user: bob, want: org},
-		{name: "collaborator of a restricted repository and no member", user: dave, want: []string{"github.com/example-private/ops"}},
+		{
+			name: "collaborator of a restricted repository and no member",
+			user: dave,
+			want: []string{"github.com/example-private/ops"},
+		},
 		{name: "both", user: alice, want: append(slices.Clone(org), "github.com/example-private/secret")},
 		{name: "a collaborator without pull, whatever the role is called", user: carol},
 		{name: "neither", user: eve},
@@ -208,6 +241,7 @@ func TestAccess(t *testing.T) {
 			t.Errorf("%s: got %v, want %v", tt.name, got, tt.want)
 		}
 	}
+
 	if g := s.r.Access(alice, now); g.Fresh != 2 || g.Age != time.Minute {
 		t.Errorf("Access = %+v, want 2 fresh orgs and the age of the oldest, 1m", g)
 	}
@@ -217,26 +251,35 @@ func TestAccessFollowsIDsNotLogins(t *testing.T) {
 	t.Parallel()
 	gh := githubtest.Serve(t, 100, twoOrgs()...)
 	s := newSetup(t, gh, indexOf(everyIndexed...), []string{"example-org", "example-private"}, nil)
-	if err := s.r.Refresh(t.Context()); err != nil {
+
+	err := s.r.Refresh(t.Context())
+	if err != nil {
 		t.Fatal(err)
 	}
+
 	orgs := twoOrgs()
 	// alice renames herself, bob leaves, and a new account takes the login
 	// bob.
 	const newBob github.UserID = 999
+
 	orgs[0].Members = []githubtest.User{user(alice, "alice-renamed"), user(newBob, "bob")}
 	orgs[1].Repos[0].Collaborators[0] = reader(alice, "alice-renamed")
 	gh.SetOrgs(orgs...)
-	if err := s.r.Refresh(t.Context()); err != nil {
+
+	err = s.r.Refresh(t.Context())
+	if err != nil {
 		t.Fatal(err)
 	}
+
 	now := s.clock.Now()
 	if got := repos(t, s, alice, now, everyIndexed...); len(got) != 3 {
 		t.Errorf("renamed login with the same ID: got %v, want her 3 repositories", got)
 	}
+
 	if got := repos(t, s, bob, now, everyIndexed...); len(got) != 0 {
 		t.Errorf("the old ID of a recycled login: got %v, want nothing", got)
 	}
+
 	if got := repos(t, s, newBob, now, everyIndexed...); len(got) != 2 {
 		t.Errorf("the new ID behind a recycled login: got %v, want what GitHub grants that ID", got)
 	}
@@ -244,15 +287,19 @@ func TestAccessFollowsIDsNotLogins(t *testing.T) {
 
 func TestBasePermissionDecidesThePath(t *testing.T) {
 	t.Parallel()
+
 	org := func(base string) githubtest.Org {
 		return githubtest.Org{
 			Login:   "example-org",
 			Base:    base,
 			Members: []githubtest.User{user(alice, "alice"), user(bob, "bob")},
-			Repos:   []githubtest.Repo{{Name: "api", Created: created, Collaborators: []githubtest.Collaborator{reader(alice, "alice")}}},
+			Repos: []githubtest.Repo{
+				{Name: "api", Created: created, Collaborators: []githubtest.Collaborator{reader(alice, "alice")}},
+			},
 		}
 	}
 	gh := githubtest.Serve(t, 100, org("write"))
+
 	s := newSetup(t, gh, indexOf("github.com/example-org/api"), []string{"example-org"}, nil)
 	for _, tt := range []struct {
 		base      string
@@ -268,13 +315,17 @@ func TestBasePermissionDecidesThePath(t *testing.T) {
 		{base: "triage"},
 	} {
 		gh.SetOrgs(org(tt.base))
-		if err := s.r.Refresh(t.Context()); err != nil {
+
+		err := s.r.Refresh(t.Context())
+		if err != nil {
 			t.Fatal(err)
 		}
+
 		now := s.clock.Now()
 		if got := len(repos(t, s, alice, now, "github.com/example-org/api")) == 1; !got {
 			t.Errorf("base %q: alice, a member and a reader, sees nothing", tt.base)
 		}
+
 		if got := len(repos(t, s, bob, now, "github.com/example-org/api")) == 1; got != tt.bob {
 			t.Errorf("base %q: bob, a member and no collaborator, sees the repository = %v, want %v", tt.base, got, tt.bob)
 		}
@@ -288,23 +339,57 @@ func TestAnIndexOlderThanTheRepositoryIsLeftOut(t *testing.T) {
 		Repos: []githubtest.Repo{{Name: "api", Created: indexed.Add(time.Hour)}, {Name: "web", Created: created}},
 	})
 	s := newSetup(t, gh, indexOf("github.com/example-org/api", "github.com/example-org/web"), []string{"example-org"}, nil)
-	if err := s.r.Refresh(t.Context()); err != nil {
+
+	err := s.r.Refresh(t.Context())
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := repos(t, s, alice, s.clock.Now(), "github.com/example-org/api", "github.com/example-org/web"); !slices.Equal(got, []string{"github.com/example-org/web"}) {
+
+	if got := repos(
+		t,
+		s,
+		alice,
+		s.clock.Now(),
+		"github.com/example-org/api",
+		"github.com/example-org/web",
+	); !slices.Equal(
+		got,
+		[]string{"github.com/example-org/web"},
+	) {
 		t.Errorf("got %v, want only web: api on GitHub was created after Zoekt indexed a repository of that name", got)
 	}
 }
 
 func TestPagination(t *testing.T) {
 	t.Parallel()
+
 	members := []githubtest.User{user(alice, "alice"), user(bob, "bob"), user(carol, "carol")}
 	collaborators := []githubtest.Collaborator{reader(alice, "alice"), reader(bob, "bob"), reader(carol, "carol")}
-	gh := githubtest.Serve(t, 1,
-		githubtest.Org{Login: "example-org", Base: "read", Members: members, Repos: []githubtest.Repo{{Name: "a", Created: created}, {Name: "b", Created: created}, {Name: "c", Created: created}}},
-		githubtest.Org{Login: "example-private", Repos: []githubtest.Repo{{Name: "s", Created: created, Collaborators: collaborators}}},
+	gh := githubtest.Serve(
+		t,
+		1,
+		githubtest.Org{
+			Login:   "example-org",
+			Base:    "read",
+			Members: members,
+			Repos: []githubtest.Repo{
+				{Name: "a", Created: created},
+				{Name: "b", Created: created},
+				{Name: "c", Created: created},
+			},
+		},
+		githubtest.Org{
+			Login: "example-private",
+			Repos: []githubtest.Repo{{Name: "s", Created: created, Collaborators: collaborators}},
+		},
 	)
-	names := []string{"github.com/example-org/a", "github.com/example-org/b", "github.com/example-org/c", "github.com/example-private/s"}
+	names := []string{
+		"github.com/example-org/a",
+		"github.com/example-org/b",
+		"github.com/example-org/c",
+		"github.com/example-private/s",
+	}
+
 	for _, auth := range []string{"token", "app"} {
 		t.Run(auth, func(t *testing.T) {
 			t.Parallel()
@@ -313,9 +398,12 @@ func TestPagination(t *testing.T) {
 					c.Token, c.App = nil, &config.GitHubApp{ID: githubtest.AppID, PrivateKey: new(writeSecret(t, gh.AppKey))}
 				}
 			})
-			if err := s.r.Refresh(t.Context()); err != nil {
+
+			err := s.r.Refresh(t.Context())
+			if err != nil {
 				t.Fatal(err)
 			}
+
 			for _, u := range []github.UserID{alice, bob, carol} {
 				if got := repos(t, s, u, s.clock.Now(), names...); !slices.Equal(got, names) {
 					t.Errorf("user %d: got %v, want every repository from three pages each", u, got)
@@ -328,15 +416,19 @@ func TestPagination(t *testing.T) {
 func TestAppTokensAreCachedPerOrg(t *testing.T) {
 	t.Parallel()
 	gh := githubtest.Serve(t, 100, twoOrgs()...)
+
 	s := newSetup(t, gh, indexOf(everyIndexed...), []string{"example-org", "example-private"}, func(c *config.GitHub) {
 		c.Token, c.App = nil, &config.GitHubApp{ID: githubtest.AppID, PrivateKey: new(writeSecret(t, gh.AppKey))}
 	})
 	for range 3 {
-		if err := s.r.Refresh(t.Context()); err != nil {
+		err := s.r.Refresh(t.Context())
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
+
 	var lookups, tokens int
+
 	for _, r := range gh.Requests() {
 		switch {
 		case strings.HasSuffix(r, "/installation"):
@@ -345,9 +437,11 @@ func TestAppTokensAreCachedPerOrg(t *testing.T) {
 			tokens++
 		}
 	}
+
 	if lookups != 2 || tokens != 2 {
 		t.Errorf("three refreshes of two orgs made %d installation lookups and %d tokens, want 2 and 2", lookups, tokens)
 	}
+
 	if got := repos(t, s, alice, s.clock.Now(), everyIndexed...); len(got) != 3 {
 		t.Errorf("alice through the App: got %v", got)
 	}
@@ -355,6 +449,7 @@ func TestAppTokensAreCachedPerOrg(t *testing.T) {
 
 func TestAFailedOrgKeepsItsLastSnapshotUntilMaxStale(t *testing.T) {
 	t.Parallel()
+
 	for name, fault := range map[string]githubtest.Fault{
 		"403 on one repository": {Status: 403, Body: `{"message":"Resource not accessible by integration"}`},
 		"404 on one repository": {Status: 404, Body: `{"message":"Not Found"}`},
@@ -368,16 +463,20 @@ func TestAFailedOrgKeepsItsLastSnapshotUntilMaxStale(t *testing.T) {
 			gh := githubtest.Serve(t, 100, twoOrgs()...)
 			s := newSetup(t, gh, indexOf(everyIndexed...), []string{"example-org", "example-private"}, nil)
 			t0 := s.clock.Now()
-			if err := s.r.Refresh(t.Context()); err != nil {
+
+			err := s.r.Refresh(t.Context())
+			if err != nil {
 				t.Fatal(err)
 			}
 
 			gh.Fail("/repos/example-private/ops/collaborators", fault)
 			s.clock.set(t0.Add(50 * time.Minute))
-			err := s.r.Refresh(t.Context())
+
+			err = s.r.Refresh(t.Context())
 			if err == nil || !strings.Contains(err.Error(), "example-private") || strings.Contains(err.Error(), "example-org:") {
 				t.Errorf("refresh: got %v, want an error for example-private only", err)
 			}
+
 			rateLimited := strings.Contains(name, "rate limit") || name == "429"
 			if got := errors.Is(err, github.ErrRateLimited); got != rateLimited {
 				t.Errorf("errors.Is(%v, ErrRateLimited) = %v, want %v", err, got, rateLimited)
@@ -386,13 +485,24 @@ func TestAFailedOrgKeepsItsLastSnapshotUntilMaxStale(t *testing.T) {
 			if got := repos(t, s, alice, t0.Add(59*time.Minute), "github.com/example-private/secret"); len(got) != 1 {
 				t.Errorf("before maxStale: got %v, want the last snapshot of example-private", got)
 			}
+
 			late := t0.Add(time.Hour)
-			if got := repos(t, s, alice, late, everyIndexed...); !slices.Equal(got, []string{"github.com/example-org/api", "github.com/Example-Org/Web"}) {
+			if got := repos(
+				t,
+				s,
+				alice,
+				late,
+				everyIndexed...); !slices.Equal(
+				got,
+				[]string{"github.com/example-org/api", "github.com/Example-Org/Web"},
+			) {
 				t.Errorf("at maxStale: got %v, want example-org only", got)
 			}
+
 			if g := s.r.Access(alice, late); g.Fresh != 1 || g.Age != 10*time.Minute {
 				t.Errorf("at maxStale: Access = %+v, want 1 fresh org aged 10m", g)
 			}
+
 			if got := repos(t, s, dave, late, "github.com/example-private/ops"); len(got) != 0 {
 				t.Errorf("a stale org: got %v, want nothing", got)
 			}
@@ -404,15 +514,20 @@ func TestNoSnapshotMeansNothing(t *testing.T) {
 	t.Parallel()
 	gh := githubtest.Serve(t, 100, twoOrgs()...)
 	gh.Fail("/orgs/example-org/members", githubtest.RateLimited())
+
 	idx := indexOf(everyIndexed...)
 	s := newSetup(t, gh, idx, []string{"example-org"}, nil)
+
 	now := s.clock.Now()
 	if g := s.r.Access(alice, now); !g.Scope.Empty() || g.Fresh != 0 {
 		t.Errorf("before any refresh: %+v, want nothing and no fresh org", g)
 	}
-	if err := s.r.Refresh(t.Context()); err == nil {
+
+	err := s.r.Refresh(t.Context())
+	if err == nil {
 		t.Fatal("refresh succeeded through a rate limit")
 	}
+
 	if got := repos(t, s, bob, now, everyIndexed...); len(got) != 0 {
 		t.Errorf("an org whose first refresh failed: got %v, want nothing", got)
 	}
@@ -421,9 +536,12 @@ func TestNoSnapshotMeansNothing(t *testing.T) {
 	idx.err = errZoektDown
 	idx.mu.Unlock()
 	gh.Fail("/orgs/example-org/members", githubtest.Fault{})
-	if err := s.r.Refresh(t.Context()); err == nil || !strings.Contains(err.Error(), "zoekt is down") {
+
+	err = s.r.Refresh(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "zoekt is down") {
 		t.Errorf("refresh with Zoekt down: got %v", err)
 	}
+
 	if g := s.r.Access(alice, now); g.Fresh != 0 {
 		t.Errorf("Zoekt down: %+v, want no fresh org", g)
 	}
@@ -431,9 +549,12 @@ func TestNoSnapshotMeansNothing(t *testing.T) {
 
 func TestPaginationStaysOnTheAPIHost(t *testing.T) {
 	t.Parallel()
+
 	var leaked atomic.Int32
+
 	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		leaked.Add(1)
+
 		_, _ = w.Write([]byte("[]"))
 	}))
 	t.Cleanup(elsewhere.Close)
@@ -444,9 +565,12 @@ func TestPaginationStaysOnTheAPIHost(t *testing.T) {
 		Body:   `[{"id":102,"login":"bob"}]`,
 	})
 	s := newSetup(t, gh, indexOf(everyIndexed...), []string{"example-org"}, nil)
-	if err := s.r.Refresh(t.Context()); err == nil {
+
+	err := s.r.Refresh(t.Context())
+	if err == nil {
 		t.Error("a next page on another host: the refresh succeeded")
 	}
+
 	if n := leaked.Load(); n != 0 {
 		t.Errorf("the other host got %d requests, want 0", n)
 	}
@@ -458,18 +582,23 @@ func TestRunRefreshesAtStartAndStopsWithItsContext(t *testing.T) {
 	s := newSetup(t, gh, indexOf(everyIndexed...), []string{"example-org"}, nil)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
+
 	go func() {
 		s.r.Run(ctx)
 		close(done)
 	}()
+
 	deadline := time.Now().Add(10 * time.Second)
 	for s.r.Access(bob, s.clock.Now()).Fresh == 0 {
 		if time.Now().After(deadline) {
 			t.Fatal("Run did not refresh at start")
 		}
+
 		time.Sleep(10 * time.Millisecond)
 	}
+
 	cancel()
+
 	select {
 	case <-done:
 	case <-time.After(10 * time.Second):
@@ -479,6 +608,7 @@ func TestRunRefreshesAtStartAndStopsWithItsContext(t *testing.T) {
 
 func TestNewRefresherChecksCredentials(t *testing.T) {
 	t.Parallel()
+
 	gh := githubtest.Serve(t, 100)
 	for name, edit := range map[string]func(*config.GitHub){
 		"missing token file": func(c *config.GitHub) { c.Token = &config.SecretRef{File: filepath.Join(t.TempDir(), "none")} },
@@ -489,17 +619,31 @@ func TestNewRefresherChecksCredentials(t *testing.T) {
 			c.App = &config.GitHubApp{ID: githubtest.AppID, PrivateKey: new(writeSecret(t, gh.AppKey))}
 		},
 	} {
-		cfg := &config.GitHub{Orgs: []string{"example-org"}, Token: new(writeSecret(t, []byte(githubtest.Token))), APIURL: gh.URL, Refresh: time.Minute, MaxStale: time.Hour}
+		cfg := &config.GitHub{
+			Orgs:     []string{"example-org"},
+			Token:    new(writeSecret(t, []byte(githubtest.Token))),
+			APIURL:   gh.URL,
+			Refresh:  time.Minute,
+			MaxStale: time.Hour,
+		}
 		edit(cfg)
-		if _, err := github.NewRefresher(t.Context(), cfg, indexOf(), nil, slog.New(slog.DiscardHandler)); err == nil {
+
+		_, err := github.NewRefresher(t.Context(), cfg, indexOf(), nil, slog.New(slog.DiscardHandler))
+		if err == nil {
 			t.Errorf("%s: NewRefresher succeeded", name)
 		}
 	}
 }
 
 func TestNewRefresherWithGoogleKMS(t *testing.T) {
-	adc := writeSecret(t, []byte(`{"type":"authorized_user","client_id":"test-client","client_secret":"test-secret","refresh_token":"test-refresh"}`))
+	adc := writeSecret(
+		t,
+		[]byte(
+			`{"type":"authorized_user","client_id":"test-client","client_secret":"test-secret","refresh_token":"test-refresh"}`,
+		),
+	)
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", adc.File)
+
 	cfg := &config.GitHub{
 		App: &config.GitHubApp{
 			ID:                  githubtest.AppID,
@@ -507,7 +651,9 @@ func TestNewRefresherWithGoogleKMS(t *testing.T) {
 		},
 		APIURL: config.DefaultGitHubAPIURL,
 	}
-	if _, err := github.NewRefresher(t.Context(), cfg, indexOf(), nil, slog.New(slog.DiscardHandler)); err != nil {
+
+	_, err := github.NewRefresher(t.Context(), cfg, indexOf(), nil, slog.New(slog.DiscardHandler))
+	if err != nil {
 		t.Fatalf("initialize with Cloud KMS and ADC: %v", err)
 	}
 }

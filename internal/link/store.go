@@ -60,23 +60,34 @@ type document struct {
 func parseDocument(raw []byte) (document, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
+
 	var d document
-	if err := dec.Decode(&d); err != nil {
+
+	err := dec.Decode(&d)
+	if err != nil {
 		return document{}, fmt.Errorf("decode bindings: %w", err)
 	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+
+	_, err = dec.Token()
+	if !errors.Is(err, io.EOF) {
 		if err != nil {
 			return document{}, fmt.Errorf("trailing content after bindings: %w", err)
 		}
+
 		return document{}, fmt.Errorf("%w: unexpected content after bindings", errBadDocument)
 	}
+
 	type key struct{ issuer, subject string }
+
 	keys := make(map[key]bool, len(d.Bindings))
+
 	ids := make(map[github.UserID]bool, len(d.Bindings))
 	for _, b := range d.Bindings {
-		if err := b.validate(); err != nil {
+		err := b.validate()
+		if err != nil {
 			return document{}, err
 		}
+
 		k := key{b.Issuer, b.Subject}
 		switch {
 		case keys[k]:
@@ -84,8 +95,10 @@ func parseDocument(raw []byte) (document, error) {
 		case ids[b.GitHubID]:
 			return document{}, fmt.Errorf("%w: GitHub user ID %d is bound twice", errBadDocument, b.GitHubID)
 		}
+
 		keys[k], ids[b.GitHubID] = true, true
 	}
+
 	return d, nil
 }
 
@@ -96,6 +109,7 @@ func (b Binding) validate() error {
 	case b.GitHubID <= 0:
 		return fmt.Errorf("%w: %s at %s: want a positive GitHub user ID", errInvalidBinding, b.Subject, b.Issuer)
 	}
+
 	return nil
 }
 
@@ -104,17 +118,24 @@ func (d document) lookup(issuer, subject string) (Binding, bool) {
 	if i < 0 {
 		return Binding{}, false
 	}
+
 	return d.Bindings[i], true
 }
 
 func (d document) bind(b Binding) (document, error) {
-	if err := b.validate(); err != nil {
+	err := b.validate()
+	if err != nil {
 		return document{}, err
 	}
-	all := slices.DeleteFunc(slices.Clone(d.Bindings), func(o Binding) bool { return o.Issuer == b.Issuer && o.Subject == b.Subject })
+
+	all := slices.DeleteFunc(
+		slices.Clone(d.Bindings),
+		func(o Binding) bool { return o.Issuer == b.Issuer && o.Subject == b.Subject },
+	)
 	if slices.ContainsFunc(all, func(o Binding) bool { return o.GitHubID == b.GitHubID }) {
 		return document{}, ErrTaken
 	}
+
 	return document{Bindings: append(all, b)}, nil
 }
 
@@ -124,6 +145,7 @@ func (d document) marshal() ([]byte, error) {
 		return cmp.Or(cmp.Compare(a.Issuer, b.Issuer), cmp.Compare(a.Subject, b.Subject))
 	})
 	raw, err := json.MarshalIndent(document{Bindings: all}, "", "  ")
+
 	return append(raw, '\n'), err
 }
 
@@ -139,13 +161,16 @@ type FileStore struct {
 // invalid file or a directory the server cannot write stops it at start.
 func NewFileStore(path string) (*FileStore, error) {
 	s := &FileStore{path: path}
+
 	_, err := s.read()
 	if errors.Is(err, fs.ErrNotExist) {
 		err = s.write(document{})
 	}
+
 	if err != nil {
 		return nil, err
 	}
+
 	return s, nil
 }
 
@@ -153,11 +178,14 @@ func NewFileStore(path string) (*FileStore, error) {
 func (s *FileStore) Lookup(_ context.Context, issuer, subject string) (Binding, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	d, err := s.read()
 	if err != nil {
 		return Binding{}, false, err
 	}
+
 	b, ok := d.lookup(issuer, subject)
+
 	return b, ok, nil
 }
 
@@ -165,13 +193,17 @@ func (s *FileStore) Lookup(_ context.Context, issuer, subject string) (Binding, 
 func (s *FileStore) Bind(_ context.Context, b Binding) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	d, err := s.read()
 	if err != nil {
 		return err
 	}
-	if d, err = d.bind(b); err != nil {
+
+	d, err = d.bind(b)
+	if err != nil {
 		return err
 	}
+
 	return s.write(d)
 }
 
@@ -180,10 +212,12 @@ func (s *FileStore) read() (document, error) {
 	if err != nil {
 		return document{}, fmt.Errorf("link store: %w", err)
 	}
+
 	d, err := parseDocument(raw)
 	if err != nil {
 		return document{}, fmt.Errorf("link store %s: %w", s.path, err)
 	}
+
 	return d, nil
 }
 
@@ -192,31 +226,42 @@ func (s *FileStore) write(d document) error {
 	if err != nil {
 		return fmt.Errorf("link store: %w", err)
 	}
+
 	dir := filepath.Dir(s.path)
+
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(s.path)+".*")
 	if err != nil {
 		return fmt.Errorf("link store: %w", err)
 	}
+
 	defer func() { _ = os.Remove(tmp.Name()) }() //nolint:gosec // A file CreateTemp made beside the store.
+
 	_, err = tmp.Write(raw)
 	if err == nil {
 		err = tmp.Chmod(storeFileMode)
 	}
+
 	if err == nil {
 		err = tmp.Sync()
 	}
+
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
+
 	if err == nil {
 		err = os.Rename(tmp.Name(), s.path) //nolint:gosec // The operator chooses the store path.
 	}
+
 	if err != nil {
 		return fmt.Errorf("link store %s: %w", s.path, err)
 	}
-	if d, err := os.Open(dir); err == nil { //nolint:gosec // The operator chooses the store path.
-		_ = d.Sync()
-		_ = d.Close()
+
+	dirFile, err := os.Open(dir) //nolint:gosec // The operator chooses the store path.
+	if err == nil {
+		_ = dirFile.Sync()
+		_ = dirFile.Close()
 	}
+
 	return nil
 }

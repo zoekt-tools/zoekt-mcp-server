@@ -46,10 +46,12 @@ type Tokeninfo struct {
 // ServeTokeninfo starts a local tokeninfo endpoint and stops it during test cleanup.
 func ServeTokeninfo(tb testing.TB, clientID string) *Tokeninfo {
 	tb.Helper()
+
 	f := &Tokeninfo{ClientID: clientID, calls: make(map[string]int)}
 	ts := httptest.NewServer(f)
 	tb.Cleanup(ts.Close)
 	f.URL = ts.URL + "/tokeninfo"
+
 	return f
 }
 
@@ -57,15 +59,23 @@ func ServeTokeninfo(tb testing.TB, clientID string) *Tokeninfo {
 func (f *Tokeninfo) Calls(token string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
 	return f.calls[token]
 }
 
 func (f *Tokeninfo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost || r.URL.RawQuery != "" {
-		http.Error(w, `{"error":"invalid_request","error_description":"send the token as a POST form field"}`, http.StatusBadRequest)
+		http.Error(
+			w,
+			`{"error":"invalid_request","error_description":"send the token as a POST form field"}`,
+			http.StatusBadRequest,
+		)
+
 		return
 	}
+
 	token := r.PostFormValue("access_token")
+
 	f.mu.Lock()
 	f.calls[token]++
 	f.mu.Unlock()
@@ -81,6 +91,7 @@ func (f *Tokeninfo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"email_verified": "true",
 		"access_type":    "online",
 	}
+
 	switch token {
 	case Valid:
 	case OtherDomain:
@@ -95,13 +106,16 @@ func (f *Tokeninfo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		info["scope"] = "openid"
 	case Unavailable:
 		http.Error(w, UnavailableBody+" while checking "+token, http.StatusServiceUnavailable)
+
 		return
 	default:
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(`{"error":"invalid_token","error_description":"Invalid Value"}`))
+
 		return
 	}
+
 	w.Header().Set("Content-Type", "application/json")
 	writeJSON(w, info)
 }

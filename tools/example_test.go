@@ -26,20 +26,25 @@ func ExampleRegister() {
 	if err != nil {
 		log.Fatal(err)
 	}
+
 	audit := slog.Default().With("component", "audit")
 	srv := mcp.NewServer(&mcp.Implementation{Name: "code-search", Version: "v1"}, nil)
+
 	err = tools.Register(srv, conn, tools.Host{
 		Identify: func(_ context.Context, req *mcp.CallToolRequest) (tools.Caller, error) {
 			if req.Extra == nil || req.Extra.TokenInfo == nil {
 				return tools.Caller{}, errNoToken
 			}
+
 			email, _ := req.Extra.TokenInfo.Extra["email"].(string)
+
 			return tools.Caller{Subject: req.Extra.TokenInfo.UserID, Email: email}, nil
 		},
 		Policy: func(_ context.Context, c tools.Caller, t tools.Tool) (tools.Access, error) {
 			if t == tools.ReadFile && !strings.HasSuffix(c.Email, "@example.com") {
 				return tools.Access{}, tools.ErrDenied
 			}
+
 			return tools.Access{Scope: tools.AllRepos()}, nil
 		},
 		Audit: func(ctx context.Context, r tools.Record) {

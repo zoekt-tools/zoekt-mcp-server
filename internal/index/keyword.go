@@ -53,6 +53,7 @@ func isGlobalFilter(key string) bool {
 	case keyCase, keyCount, keyRev, keyType:
 		return true
 	}
+
 	return false
 }
 
@@ -89,28 +90,36 @@ func ParseKeyword(text string) (Keyword, error) {
 	if !utf8.ValidString(text) {
 		return Keyword{}, queryError("query is not valid UTF-8")
 	}
+
 	toks, err := lex(text)
 	if err != nil {
 		return Keyword{}, err
 	}
+
 	kept, g, err := takeGlobals(toks)
 	if err != nil {
 		return Keyword{}, err
 	}
+
 	p := parser{toks: kept, caseSensitive: g.caseSensitive, symbols: g.symbols}
+
 	expr, err := p.or(false)
 	if err != nil {
 		return Keyword{}, err
 	}
+
 	if p.pos < len(p.toks) {
 		return Keyword{}, queryError("unexpected )")
 	}
+
 	if expr == nil {
 		return Keyword{}, queryError("the query has no search terms or filters")
 	}
+
 	if g.rev != "" && len(p.repos) == 0 {
 		return Keyword{}, queryError(`rev: needs a repo: filter, as in repo:^github\.com/org/name$ rev:HEAD`)
 	}
+
 	return Keyword{expr: expr, repos: p.repos, rev: g.rev, count: g.count, symbols: g.symbols}, nil
 }
 
@@ -126,8 +135,10 @@ type globals struct {
 // returns the rest with their settings.
 func takeGlobals(toks []token) ([]token, globals, error) {
 	var g globals
+
 	seen := map[string]bool{}
 	depth := 0
+
 	kept := toks[:0]
 	for i, t := range toks {
 		switch t.kind {
@@ -137,21 +148,32 @@ func takeGlobals(toks []token) ([]token, globals, error) {
 			depth--
 		default:
 		}
+
 		if t.kind != tAtom || t.atom != aFilter || !isGlobalFilter(t.key) {
 			kept = append(kept, t)
+
 			continue
 		}
+
 		if depth > 0 || (i > 0 && toks[i-1].kind == tNot) {
-			return nil, globals{}, queryError("%s: applies to the whole query, so it cannot be inside parentheses or negated", t.key)
+			return nil, globals{}, queryError(
+				"%s: applies to the whole query, so it cannot be inside parentheses or negated",
+				t.key,
+			)
 		}
+
 		if seen[t.key] {
 			return nil, globals{}, queryError("%s: appears twice", t.key)
 		}
+
 		seen[t.key] = true
-		if err := g.set(t); err != nil {
+
+		err := g.set(t)
+		if err != nil {
 			return nil, globals{}, err
 		}
 	}
+
 	return kept, g, nil
 }
 
@@ -173,6 +195,7 @@ func (g *globals) set(t token) error {
 		case err != nil || n < 1:
 			return queryError("count: takes a positive number or all, not %q", t.value)
 		}
+
 		g.count = n
 	case keyRev:
 		g.rev = t.value
@@ -185,6 +208,7 @@ func (g *globals) set(t token) error {
 			return queryError("type: takes symbol or file, not %s; the index holds no commits or diffs", t.value)
 		}
 	}
+
 	return nil
 }
 
@@ -199,23 +223,30 @@ func isSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\
 // open so far, so that a ")" with no group open stays literal text.
 func lex(text string) ([]token, error) {
 	var toks []token
+
 	depth := 0
+
 	for i := 0; i < len(text); {
 		if isSpace(text[i]) {
 			i++
+
 			continue
 		}
+
 		end, delimited, err := wordEnd(text, i)
 		if err != nil {
 			return nil, err
 		}
+
 		word, err := lexWord(text[i:end], delimited, &depth)
 		if err != nil {
 			return nil, err
 		}
+
 		toks = append(toks, word...)
 		i = end
 	}
+
 	return toks, nil
 }
 
@@ -226,14 +257,18 @@ func wordEnd(s string, i int) (int, bool, error) {
 		delimited bool
 		err       error
 	)
+
 	j := i
 	if negates(s[j:]) {
 		j++
 	}
+
 	for j < len(s) && s[j] == '(' {
 		j++
 	}
+
 	atom := j
+
 	j += len(filterPrefix(s[atom:]))
 	switch {
 	case j < len(s) && s[j] == '"':
@@ -241,15 +276,18 @@ func wordEnd(s string, i int) (int, bool, error) {
 		if err != nil {
 			return 0, false, err
 		}
+
 		delimited = true
 	case j == atom && j < len(s) && s[j] == '/':
 		if e, ok := slashEnd(s, j); ok {
 			j, delimited = e, true
 		}
 	}
+
 	for j < len(s) && !isSpace(s[j]) {
 		j++
 	}
+
 	return j, delimited, nil
 }
 
@@ -259,9 +297,11 @@ func filterPrefix(s string) string {
 	for n < len(s) && (s[n] >= 'a' && s[n] <= 'z' || s[n] >= 'A' && s[n] <= 'Z') {
 		n++
 	}
+
 	if n == 0 || n >= len(s) || s[n] != ':' {
 		return ""
 	}
+
 	return s[:n+1]
 }
 
@@ -275,6 +315,7 @@ func quoteEnd(s string, i int) (int, error) {
 			return j + 1, nil
 		}
 	}
+
 	return 0, queryError(`unterminated quote; end the phrase with ", and write \" for a quote inside it`)
 }
 
@@ -289,6 +330,7 @@ func slashEnd(s string, i int) (int, bool) {
 			return j + 1, true
 		}
 	}
+
 	return 0, false
 }
 
@@ -298,8 +340,11 @@ func negates(w string) bool {
 	if len(w) < 2 || w[0] != '-' {
 		return false
 	}
+
 	c := w[1]
-	return c == '_' || c == '"' || c == '/' || c == '(' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+
+	return c == '_' || c == '"' || c == '/' || c == '(' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' ||
+		c >= '0' && c <= '9'
 }
 
 func lexWord(w string, delimited bool, depth *int) ([]token, error) {
@@ -308,35 +353,44 @@ func lexWord(w string, delimited bool, depth *int) ([]token, error) {
 		toks = append(toks, token{kind: tNot})
 		w = w[1:]
 	}
+
 	lead := len(w) - len(strings.TrimLeft(w, "("))
 	trail := len(w) - len(strings.TrimRight(w, ")"))
 	opens, closes := lead, trail
+
 	if !delimited {
 		// A bare word's parentheses are its own text when they balance, so
 		// that panic(, foo() and (*T).M stay literal.
 		n := strings.Count(w, "(") - strings.Count(w, ")")
 		opens, closes = min(lead, max(n, 0)), min(trail, max(-n, 0))
 	}
+
 	if opens+closes > len(w) {
 		closes = len(w) - opens
 	}
+
 	for range opens {
 		toks = append(toks, token{kind: tOpen})
 		*depth++
 	}
+
 	closes = min(closes, *depth)
+
 	core := w[opens : len(w)-closes]
 	if core != "" {
 		t, err := atom(core, delimited)
 		if err != nil {
 			return nil, err
 		}
+
 		toks = append(toks, t)
 	}
+
 	for range closes {
 		toks = append(toks, token{kind: tClose})
 		*depth--
 	}
+
 	return toks, nil
 }
 
@@ -349,6 +403,7 @@ func atom(core string, delimited bool) (token, error) {
 	case "NOT":
 		return token{kind: tNot}, nil
 	}
+
 	if prefix := filterPrefix(core); prefix != "" {
 		key, value := strings.ToLower(prefix[:len(prefix)-1]), core[len(prefix):]
 		switch {
@@ -359,19 +414,24 @@ func atom(core string, delimited bool) (token, error) {
 				key, strings.Join(filterKeys(), ":, "), strings.ReplaceAll(core, `"`, `\"`))
 		}
 	}
+
 	if delimited && core[0] == '"' {
 		v, err := unquote(core)
 		if err != nil {
 			return token{}, err
 		}
+
 		if v == "" {
 			return token{}, queryError("empty quotes")
 		}
+
 		return token{kind: tAtom, atom: aLiteral, value: v}, nil
 	}
+
 	if delimited && core[0] == '/' {
 		return token{kind: tAtom, atom: aRegex, value: core[1 : len(core)-1]}, nil
 	}
+
 	return token{kind: tAtom, atom: aLiteral, value: core}, nil
 }
 
@@ -381,11 +441,14 @@ func filterToken(key, value string) (token, error) {
 		if err != nil {
 			return token{}, err
 		}
+
 		value = v
 	}
+
 	if value == "" {
 		return token{}, queryError("%s: needs a value", key)
 	}
+
 	return token{kind: tAtom, atom: aFilter, key: key, value: value}, nil
 }
 
@@ -396,16 +459,21 @@ func unquote(s string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+
 	if end != len(s) {
 		return "", queryError("unexpected %q after the closing quote; put a space between the two", s[end:])
 	}
+
 	var b strings.Builder
+
 	for i := 1; i < end-1; i++ {
 		if s[i] == '\\' {
 			i++
 		}
+
 		b.WriteByte(s[i])
 	}
+
 	return b.String(), nil
 }
 
@@ -422,6 +490,7 @@ func (p *parser) peek() tokKind {
 	if p.pos >= len(p.toks) {
 		return -1
 	}
+
 	return p.toks[p.pos].kind
 }
 
@@ -430,26 +499,34 @@ func (p *parser) or(negated bool) (query.Q, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	qs := []query.Q{first}
+
 	for p.peek() == tOr {
 		p.pos++
+
 		next, err := p.and(negated)
 		if err != nil {
 			return nil, err
 		}
+
 		if first == nil || next == nil {
 			return nil, queryError("OR needs a term on each side")
 		}
+
 		qs = append(qs, next)
 	}
+
 	if len(qs) == 1 {
 		return first, nil
 	}
+
 	return query.NewOr(qs...), nil
 }
 
 func (p *parser) and(negated bool) (query.Q, error) {
 	var qs []query.Q
+
 	for {
 		switch p.peek() {
 		case tOr, tClose, -1:
@@ -459,19 +536,23 @@ func (p *parser) and(negated bool) (query.Q, error) {
 			case 1:
 				return qs[0], nil
 			}
+
 			return query.NewAnd(qs...), nil
 		case tAnd:
 			p.pos++
 			if len(qs) == 0 || p.peek() == tOr || p.peek() == tClose || p.peek() == tAnd || p.peek() == -1 {
 				return nil, queryError("AND needs a term on each side")
 			}
+
 			continue
 		default:
 		}
+
 		q, err := p.unary(negated)
 		if err != nil {
 			return nil, err
 		}
+
 		qs = append(qs, q)
 	}
 }
@@ -482,28 +563,37 @@ func (p *parser) unary(negated bool) (query.Q, error) {
 		if k := p.peek(); k == tOr || k == tAnd || k == tClose || k == -1 {
 			return nil, queryError("NOT needs a term after it")
 		}
+
 		q, err := p.unary(!negated)
 		if err != nil {
 			return nil, err
 		}
+
 		return &query.Not{Child: q}, nil
 	}
+
 	t := p.toks[p.pos]
+
 	p.pos++
 	if t.kind == tOpen {
 		q, err := p.or(negated)
 		if err != nil {
 			return nil, err
 		}
+
 		if p.peek() != tClose {
 			return nil, queryError("missing ) to close a (; quote a word to search for a parenthesis, as in \"(\"")
 		}
+
 		p.pos++
+
 		if q == nil {
 			return nil, queryError("empty parentheses")
 		}
+
 		return q, nil
 	}
+
 	return p.build(t, negated)
 }
 
@@ -516,7 +606,9 @@ func (p *parser) build(t token, negated bool) (query.Q, error) {
 		if err != nil {
 			return nil, queryError("invalid regular expression /%s/: %v", t.value, err)
 		}
+
 		setCase(q, p.caseSensitive)
+
 		return p.term(q), nil
 	default:
 		return p.filter(t, negated)
@@ -530,22 +622,26 @@ func (p *parser) filter(t token, negated bool) (query.Q, error) {
 		if err != nil {
 			return nil, queryError("invalid repo: %v", err)
 		}
+
 		q := &query.Repo{Regexp: re}
 		if !negated {
 			p.repos = append(p.repos, q)
 		}
+
 		return q, nil
 	case keyFile:
 		q, err := query.RegexpQuery(t.value, false, true)
 		if err != nil {
 			return nil, queryError("invalid file: %v", err)
 		}
+
 		return q, nil
 	default:
 		lang, ok := languages.GetLanguageByNameOrAlias(t.value)
 		if !ok {
 			return nil, queryError("unknown language %s in lang:", t.value)
 		}
+
 		return &query.Language{Language: lang}, nil
 	}
 }
@@ -554,6 +650,7 @@ func (p *parser) term(q query.Q) query.Q {
 	if p.symbols {
 		return &query.Symbol{Expr: q}
 	}
+
 	return q
 }
 

@@ -57,6 +57,7 @@ const contextLines = 1
 
 func (l Limits) resolve() (Limits, error) {
 	var errs []error
+
 	pick := func(name string, v, def int) int {
 		switch {
 		case v < 0:
@@ -64,6 +65,7 @@ func (l Limits) resolve() (Limits, error) {
 		case v == 0:
 			return def
 		}
+
 		return v
 	}
 	d := defaultLimits()
@@ -76,5 +78,6 @@ func (l Limits) resolve() (Limits, error) {
 		OutputBytes:    pick("OutputBytes", l.OutputBytes, d.OutputBytes),
 		Timeout:        time.Duration(pick("Timeout", int(l.Timeout), int(d.Timeout))),
 	}
+
 	return out, errors.Join(errs...)
 }

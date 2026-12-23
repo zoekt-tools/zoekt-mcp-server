@@ -43,8 +43,12 @@ type Authenticator struct {
 // New configures authentication for the selected provider and public server URL.
 func New(cfg config.Authentication, publicURL string, hc *http.Client, logger *slog.Logger) *Authenticator {
 	a := &Authenticator{logger: logger}
-	var issuer string
-	var domains []string
+
+	var (
+		issuer  string
+		domains []string
+	)
+
 	switch {
 	case cfg.Google != nil:
 		g := cfg.Google
@@ -56,10 +60,12 @@ func New(cfg config.Authentication, publicURL string, hc *http.Client, logger *s
 	default:
 		return a
 	}
+
 	a.domains = make(map[string]bool, len(domains))
 	for _, d := range domains {
 		a.domains[d] = true
 	}
+
 	origin := strings.TrimSuffix(publicURL, "/")
 	a.bearer = &auth.RequireBearerTokenOptions{ResourceMetadataURL: origin + metadataPath, Scopes: []string{emailScope}}
 	a.metadata = &oauthex.ProtectedResourceMetadata{
@@ -68,6 +74,7 @@ func New(cfg config.Authentication, publicURL string, hc *http.Client, logger *s
 		ScopesSupported:        []string{emailScope},
 		BearerMethodsSupported: []string{"header"},
 	}
+
 	return a
 }
 
@@ -75,8 +82,10 @@ func New(cfg config.Authentication, publicURL string, hc *http.Client, logger *s
 func (a *Authenticator) Mount(mux *http.ServeMux, mcpHandler http.Handler) {
 	if a.verifier == nil {
 		mux.Handle(mcpPath, mcpHandler)
+
 		return
 	}
+
 	mux.Handle(mcpPath, auth.RequireBearerToken(a.verifyToken, a.bearer)(a.admitDomains(mcpHandler)))
 	metadata := auth.ProtectedResourceMetadataHandler(a.metadata)
 	mux.Handle(metadataPath, metadata)
@@ -90,13 +99,16 @@ func (a *Authenticator) Identify(_ context.Context, req *mcp.CallToolRequest) (t
 	if a.verifier == nil {
 		return tools.Caller{Subject: "local"}, nil
 	}
+
 	if req.Extra == nil {
 		return tools.Caller{}, errNoCaller
 	}
+
 	c, ok := callerOf(req.Extra.TokenInfo)
 	if !ok {
 		return tools.Caller{}, errNoCaller
 	}
+
 	return c, nil
 }
 
@@ -109,8 +121,10 @@ func (a *Authenticator) verifyToken(ctx context.Context, token string, _ *http.R
 		if errors.Is(err, auth.ErrInvalidToken) {
 			a.logger.InfoContext(ctx, "bearer token rejected", "reason", err.Error())
 		}
+
 		return nil, err
 	}
+
 	return &auth.TokenInfo{
 		UserID:     id.caller.Subject,
 		Scopes:     []string{emailScope},
@@ -123,13 +137,16 @@ func (a *Authenticator) admitDomains(next http.Handler) http.Handler {
 	if len(a.domains) == 0 {
 		return next
 	}
+
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, ok := callerOf(auth.TokenInfoFromContext(r.Context()))
 		if !ok || !a.domains[c.Domain()] {
 			a.logger.InfoContext(r.Context(), "caller refused", "reason", "domain not allowed", "domain", c.Domain())
 			http.Error(w, "forbidden: this server admits only accounts of its allowed domains", http.StatusForbidden)
+
 			return
 		}
+
 		next.ServeHTTP(w, r)
 	})
 }
@@ -138,7 +155,9 @@ func callerOf(ti *auth.TokenInfo) (tools.Caller, bool) {
 	if ti == nil {
 		return tools.Caller{}, false
 	}
+
 	email, _ := ti.Extra[emailKey].(string)
+
 	return tools.Caller{Subject: ti.UserID, Email: email}, ti.UserID != "" && email != ""
 }
 

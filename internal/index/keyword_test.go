@@ -16,23 +16,30 @@ import (
 // what Zoekt received under the default branch.
 func sent(t *testing.T, text string) (string, error) {
 	t.Helper()
+
 	k, err := index.ParseKeyword(text)
 	if err != nil {
 		return "", err
 	}
+
 	view, fake := newView(t, index.All())
-	if _, err := view.Search(t.Context(), k, index.Want{Files: 5}); err != nil {
+
+	_, err = view.Search(t.Context(), k, index.Want{Files: 5})
+	if err != nil {
 		return "", err
 	}
+
 	and, ok := fake.Searches()[0].Query.(*query.And)
 	if !ok || len(and.Children) != 2 {
 		t.Fatalf("%q: Zoekt received %s, want (and branch=\"HEAD\" ...)", text, fake.Searches()[0].Query)
 	}
+
 	return and.Children[1].String(), nil
 }
 
 func TestKeywordQueries(t *testing.T) {
 	t.Parallel()
+
 	for _, tt := range []struct{ text, want string }{
 		{`foo`, `substr:"foo"`},
 		{`  foo   bar `, `(and substr:"foo" substr:"bar")`},
@@ -103,8 +110,10 @@ func TestKeywordQueries(t *testing.T) {
 		got, err := sent(t, tt.text)
 		if err != nil {
 			t.Errorf("%q: %v", tt.text, err)
+
 			continue
 		}
+
 		if got != tt.want {
 			t.Errorf("%q: Zoekt received %s, want %s", tt.text, got, tt.want)
 		}
@@ -113,6 +122,7 @@ func TestKeywordQueries(t *testing.T) {
 
 func TestKeywordQueryErrors(t *testing.T) {
 	t.Parallel()
+
 	for _, tt := range []struct{ text, want string }{
 		{`"foo`, "unterminated quote"},
 		{`foo "bar`, "unterminated quote"},
@@ -158,13 +168,16 @@ func TestKeywordQueryErrors(t *testing.T) {
 			t.Errorf("%q: got %v, want a QueryError with %q", tt.text, err, tt.want)
 		}
 	}
-	if _, err := index.ParseKeyword("localhost:8080"); err == nil || !strings.Contains(err.Error(), `"localhost:8080"`) {
+
+	_, err := index.ParseKeyword("localhost:8080")
+	if err == nil || !strings.Contains(err.Error(), `"localhost:8080"`) {
 		t.Errorf("an unknown filter does not say how to search for it literally: %v", err)
 	}
 }
 
 func TestKeywordCount(t *testing.T) {
 	t.Parallel()
+
 	for text, want := range map[string]int{"foo": 0, "count:7 foo": 7, "count:all foo": index.CountAll} {
 		k, err := index.ParseKeyword(text)
 		if err != nil || k.Count() != want {
@@ -174,14 +187,18 @@ func TestKeywordCount(t *testing.T) {
 }
 
 func headRepo(name, version string) *zoekt.RepoListEntry {
-	return &zoekt.RepoListEntry{Repository: zoekt.Repository{Name: name, Branches: []zoekt.RepositoryBranch{{Name: "HEAD", Version: version}}}}
+	return &zoekt.RepoListEntry{
+		Repository: zoekt.Repository{Name: name, Branches: []zoekt.RepositoryBranch{{Name: "HEAD", Version: version}}},
+	}
 }
 
 func TestKeywordRevMustNameTheIndexedHEAD(t *testing.T) {
 	t.Parallel()
+
 	fake := &fakezoekt.Server{OnList: func(query.Q) (*zoekt.RepoList, error) {
 		return &zoekt.RepoList{Repos: []*zoekt.RepoListEntry{headRepo(allowed, "5d7595b526e3fe79")}}, nil
 	}}
+
 	view := index.New(fakezoekt.Dial(t, fake)).View(index.Only(allowed))
 	for _, tt := range []struct{ rev, err string }{
 		{rev: "HEAD"},
@@ -192,11 +209,14 @@ func TestKeywordRevMustNameTheIndexedHEAD(t *testing.T) {
 		{rev: "main", err: "the index holds only HEAD, at commit 5d7595b"},
 	} {
 		before := len(fake.Searches())
+
 		k, err := index.ParseKeyword("repo:allowed rev:" + tt.rev + " foo")
 		if err != nil {
 			t.Fatal(err)
 		}
+
 		_, err = view.Search(t.Context(), k, index.Want{Files: 5})
+
 		searched := len(fake.Searches()) > before
 		switch {
 		case tt.err == "" && (err != nil || !searched):
@@ -205,10 +225,12 @@ func TestKeywordRevMustNameTheIndexedHEAD(t *testing.T) {
 			t.Errorf("rev:%s: got %v, searched %v, want a RevError with %q and no search", tt.rev, err, searched, tt.err)
 		}
 	}
+
 	lists := fake.Lists()
 	if len(lists) == 0 {
 		t.Fatal("rev: was checked without listing the repositories")
 	}
+
 	inner := requireRestricted(t, lists[0])
 	if inner.String() != "repo:(?i)allowed" {
 		t.Errorf("rev: listed %s, want the query's repo: filter", inner)
@@ -217,23 +239,34 @@ func TestKeywordRevMustNameTheIndexedHEAD(t *testing.T) {
 
 func TestRevisionOfOneRepository(t *testing.T) {
 	t.Parallel()
+
 	fake := &fakezoekt.Server{OnList: func(query.Q) (*zoekt.RepoList, error) {
 		return &zoekt.RepoList{Repos: []*zoekt.RepoListEntry{headRepo(allowed, "5d7595b526e3fe79")}}, nil
 	}}
 	view := index.New(fakezoekt.Dial(t, fake)).View(index.Only(allowed))
 	ctx := t.Context()
-	if err := view.Revision(ctx, allowed, ""); err != nil || len(fake.Lists()) != 0 {
+
+	err := view.Revision(ctx, allowed, "")
+	if err != nil || len(fake.Lists()) != 0 {
 		t.Errorf("no revision: got %v after %d lists, want nil after none", err, len(fake.Lists()))
 	}
+
 	for _, rev := range []string{"HEAD", "5d7595b", "5d7595b526e3fe79"} {
-		if err := view.Revision(ctx, allowed, rev); err != nil {
+		err := view.Revision(ctx, allowed, rev)
+		if err != nil {
 			t.Errorf("revision %s: %v", rev, err)
 		}
 	}
-	err := view.Revision(ctx, allowed, "main")
-	if !isRevError(err) || !strings.Contains(err.Error(), "revision main does not name the indexed commit of "+allowed+": the index holds only HEAD, at commit 5d7595b. Omit revision") {
+
+	err = view.Revision(ctx, allowed, "main")
+	if !isRevError(err) ||
+		!strings.Contains(
+			err.Error(),
+			"revision main does not name the indexed commit of "+allowed+": the index holds only HEAD, at commit 5d7595b. Omit revision",
+		) {
 		t.Errorf("revision main: got %v", err)
 	}
+
 	for _, l := range fake.Lists() {
 		if inner := requireRestricted(t, l); inner.String() != query.NewRepoSet(allowed).String() {
 			t.Errorf("revision listed %s, want only %s", inner, allowed)
@@ -243,24 +276,31 @@ func TestRevisionOfOneRepository(t *testing.T) {
 
 func isRevError(err error) bool {
 	_, ok := errors.AsType[*index.RevError](err)
+
 	return ok
 }
 
 func TestRevisionAcceptsTheRecordedDefaultBranch(t *testing.T) {
 	t.Parallel()
+
 	repo := headRepo(allowed, "5d7595b526e3fe79")
 	repo.Repository.RawConfig = map[string]string{"default-branch": "main"}
 	fake := &fakezoekt.Server{OnList: func(query.Q) (*zoekt.RepoList, error) {
 		return &zoekt.RepoList{Repos: []*zoekt.RepoListEntry{repo}}, nil
 	}}
 	view := index.New(fakezoekt.Dial(t, fake)).View(index.All())
-	if err := view.Revision(t.Context(), allowed, "main"); err != nil {
+
+	err := view.Revision(t.Context(), allowed, "main")
+	if err != nil {
 		t.Errorf("revision main, the recorded default branch: %v", err)
 	}
-	if _, err := view.Search(t.Context(), keyword(t, "repo:allowed rev:main x"), index.Want{Files: 1}); err != nil {
+
+	_, err = view.Search(t.Context(), keyword(t, "repo:allowed rev:main x"), index.Want{Files: 1})
+	if err != nil {
 		t.Errorf("rev:main, the recorded default branch: %v", err)
 	}
-	err := view.Revision(t.Context(), allowed, "dev")
+
+	err = view.Revision(t.Context(), allowed, "dev")
 	if !isRevError(err) || !strings.Contains(err.Error(), "the index holds only HEAD, branch main at commit 5d7595b") {
 		t.Errorf("revision dev: got %v, want a RevError that names the default branch", err)
 	}

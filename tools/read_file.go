@@ -8,8 +8,9 @@ import (
 	"github.com/zoekt-tools/zoekt-mcp-server/internal/index"
 )
 
-const readFileDescription = `Read a file from a repository's indexed HEAD. Each line starts with its number from 1, as in "12: func main() {".
-A long file comes in parts: the result says which lines it shows and the startLine of the next part.`
+const readFileDescription = `Read a file from a repository's indexed HEAD. ` +
+	`Each line starts with its number from 1, as in "12: func main() {".` + "\n" +
+	`A long file comes in parts: the result says which lines it shows and the startLine of the next part.`
 
 type readFileIn struct {
 	Repo      string `json:"repo"                jsonschema:"Repository name exactly as list_repos or keyword_search shows it, such as github.com/org/name."`
@@ -32,24 +33,36 @@ func readFile(ctx context.Context, c call, in readFileIn) (reply, error) {
 	case in.EndLine != 0 && in.EndLine < in.StartLine:
 		return reply{}, fixable("endLine %d is before startLine %d", in.EndLine, in.StartLine)
 	}
-	if err := c.index.Revision(ctx, in.Repo, in.Revision); err != nil {
-		return reply{}, err
-	}
-	doc, err := c.index.Read(ctx, in.Repo, path)
-	if errors.Is(err, index.ErrNotFound) {
-		return reply{}, fixable("no file %s in %s at HEAD; list_files shows the paths and list_repos the repository names", path, in.Repo)
-	}
+
+	err := c.index.Revision(ctx, in.Repo, in.Revision)
 	if err != nil {
 		return reply{}, err
 	}
+
+	doc, err := c.index.Read(ctx, in.Repo, path)
+	if errors.Is(err, index.ErrNotFound) {
+		return reply{}, fixable(
+			"no file %s in %s at HEAD; list_files shows the paths and list_repos the repository names",
+			path,
+			in.Repo,
+		)
+	}
+
+	if err != nil {
+		return reply{}, err
+	}
+
 	lines := splitLines(doc.Content)
+
 	start := max(in.StartLine, 1)
 	if len(lines) > 0 && start > len(lines) {
 		return reply{}, fixable("startLine %d is past the end of %s, which has %d lines", start, path, len(lines))
 	}
+
 	end := min(start+c.limits.ReadLines-1, len(lines))
 	if in.EndLine != 0 {
 		end = min(end, in.EndLine)
 	}
+
 	return renderDoc(doc, lines, start, end, c.limits), nil
 }

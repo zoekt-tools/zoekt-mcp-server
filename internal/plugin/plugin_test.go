@@ -62,17 +62,22 @@ const validToolsJSON = `{
 
 func TestLoadAllowlistAndRoundTrip(t *testing.T) {
 	t.Parallel()
+
 	var gotPreSearchBody, gotAnnotateBody map[string]any
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /prefix/v1alpha1/tools", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(validToolsJSON))
 	})
 	mux.HandleFunc("POST /prefix/v1alpha1/pre-search", func(w http.ResponseWriter, r *http.Request) {
-		if err := json.NewDecoder(r.Body).Decode(&gotPreSearchBody); err != nil {
+		err := json.NewDecoder(r.Body).Decode(&gotPreSearchBody)
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
+
 			return
 		}
+
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
 			"paths": ["cmd/main.go"],
@@ -83,10 +88,13 @@ func TestLoadAllowlistAndRoundTrip(t *testing.T) {
 		}`))
 	})
 	mux.HandleFunc("POST /prefix/v1alpha1/annotate", func(w http.ResponseWriter, r *http.Request) {
-		if err := json.NewDecoder(r.Body).Decode(&gotAnnotateBody); err != nil {
+		err := json.NewDecoder(r.Body).Decode(&gotAnnotateBody)
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
+
 			return
 		}
+
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
 			"annotations": {
@@ -105,6 +113,7 @@ func TestLoadAllowlistAndRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if len(loaded) != 2 {
 		t.Fatalf("loaded %d tools, want 2", len(loaded))
 	}
@@ -114,13 +123,23 @@ func TestLoadAllowlistAndRoundTrip(t *testing.T) {
 	}
 	// code_owners declares only pre_search, while semantic_search declares both.
 	if loaded[0].PreSearch == nil || loaded[0].Annotate != nil {
-		t.Fatalf("code_owners extension wiring: PreSearch=%v Annotate=%v, want non-nil PreSearch and nil Annotate", loaded[0].PreSearch != nil, loaded[0].Annotate != nil)
+		t.Fatalf(
+			"code_owners extension wiring: PreSearch=%v Annotate=%v, want non-nil PreSearch and nil Annotate",
+			loaded[0].PreSearch != nil,
+			loaded[0].Annotate != nil,
+		)
 	}
+
 	if loaded[1].PreSearch == nil || loaded[1].Annotate == nil {
-		t.Fatalf("semantic_search extension wiring: PreSearch=%v Annotate=%v, want both non-nil", loaded[1].PreSearch != nil, loaded[1].Annotate != nil)
+		t.Fatalf(
+			"semantic_search extension wiring: PreSearch=%v Annotate=%v, want both non-nil",
+			loaded[1].PreSearch != nil,
+			loaded[1].Annotate != nil,
+		)
 	}
 
 	head := tools.IndexedHEAD{Repo: "github.com/org/api", Commit: testCommit}
+
 	res, err := loaded[1].PreSearch.PreSearch(t.Context(), tools.PreSearchRequest{
 		Tool:      "semantic_search",
 		HEAD:      head,
@@ -129,9 +148,12 @@ func TestLoadAllowlistAndRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Paths) != 1 || res.Paths[0] != "cmd/main.go" || res.Query != "Serve" || res.MaxFiles != 5 || !res.Partial || len(res.Notes) != 1 {
+
+	if len(res.Paths) != 1 || res.Paths[0] != "cmd/main.go" || res.Query != "Serve" || res.MaxFiles != 5 || !res.Partial ||
+		len(res.Notes) != 1 {
 		t.Fatalf("unexpected PreSearch result: %+v", res)
 	}
+
 	if gotPreSearchBody["tool"] != "semantic_search" {
 		t.Errorf("pre-search payload = %v", gotPreSearchBody)
 	}
@@ -145,9 +167,11 @@ func TestLoadAllowlistAndRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if got := annotations["cmd/main.go"]; len(got) != 1 || got[0] != (tools.Annotation{Start: 10, End: 15, Kind: "def"}) {
 		t.Fatalf("annotations = %+v", annotations)
 	}
+
 	if gotAnnotateBody["tool"] != "semantic_search" {
 		t.Errorf("annotate payload = %v", gotAnnotateBody)
 	}
@@ -171,6 +195,7 @@ func TestLoadFailures(t *testing.T) {
 
 	t.Run("invalid extension points", func(t *testing.T) {
 		t.Parallel()
+
 		cases := map[string]struct {
 			body string
 			want string
@@ -210,6 +235,7 @@ func TestLoadFailures(t *testing.T) {
 
 	t.Run("invalid descriptor schema", func(t *testing.T) {
 		t.Parallel()
+
 		cases := map[string]struct {
 			body string
 			want string
@@ -241,10 +267,12 @@ func TestLoadFailures(t *testing.T) {
 
 	t.Run("refuses redirects", func(t *testing.T) {
 		t.Parallel()
+
 		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/other", http.StatusFound)
 		}))
 		t.Cleanup(ts.Close)
+
 		_, err := plugin.Load(t.Context(), config.Plugin{
 			Name: "sem", Endpoint: ts.URL, Tools: []string{"semantic_search"},
 		}, &http.Client{})
@@ -260,13 +288,20 @@ func TestLoadFailures(t *testing.T) {
 
 	t.Run("enforces 1 mib response cap on /v1alpha1/tools", func(t *testing.T) {
 		t.Parallel()
-		checkLoadFails(t, `{"tools":[{"name":"semantic_search","description":"`+strings.Repeat("a", (1<<20)+100)+`"}]}`, "semantic_search", "exceeds")
+		checkLoadFails(
+			t,
+			`{"tools":[{"name":"semantic_search","description":"`+strings.Repeat("a", (1<<20)+100)+`"}]}`,
+			"semantic_search",
+			"exceeds",
+		)
 	})
 
 	t.Run("rejects non-loopback http or query in endpoint", func(t *testing.T) {
 		t.Parallel()
+
 		for _, ep := range []string{"http://plugins.example.com", "https://plugins.example.com?a=1", "https://plugins.example.com#x"} {
-			if _, err := plugin.Load(t.Context(), config.Plugin{Name: "sem", Endpoint: ep, Tools: []string{"a"}}, nil); err == nil {
+			_, err := plugin.Load(t.Context(), config.Plugin{Name: "sem", Endpoint: ep, Tools: []string{"a"}}, nil)
+			if err == nil {
 				t.Errorf("endpoint %q succeeded, want error", ep)
 			}
 		}
@@ -275,10 +310,13 @@ func TestLoadFailures(t *testing.T) {
 
 func TestPreSearchAndAnnotateErrorHandling(t *testing.T) {
 	t.Parallel()
-	var preStatus int
-	var preBody string
-	var annStatus int
-	var annBody string
+
+	var (
+		preStatus int
+		preBody   string
+		annStatus int
+		annBody   string
+	)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1alpha1/tools", func(w http.ResponseWriter, _ *http.Request) {
@@ -301,12 +339,14 @@ func TestPreSearchAndAnnotateErrorHandling(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	pt := loaded[0]
 	head := tools.IndexedHEAD{Repo: "github.com/org/api", Commit: testCommit}
 
 	// HTTP 400 with {"userError": "..."} maps to UserError.
 	preStatus = http.StatusBadRequest
 	preBody = `{"userError":"query must contain at least 3 characters"}`
+
 	_, err = pt.PreSearch.PreSearch(t.Context(), tools.PreSearchRequest{Tool: "semantic_search", HEAD: head})
 	if err == nil || err.Error() != "query must contain at least 3 characters" {
 		t.Errorf("400 userError: got %v", err)
@@ -314,6 +354,7 @@ func TestPreSearchAndAnnotateErrorHandling(t *testing.T) {
 
 	// HTTP 400 without valid userError returns internal error (not raw body).
 	preBody = `{"error":"secret stack trace"}`
+
 	_, err = pt.PreSearch.PreSearch(t.Context(), tools.PreSearchRequest{Tool: "semantic_search", HEAD: head})
 	if err == nil || strings.Contains(err.Error(), "secret stack trace") {
 		t.Errorf("400 non-userError: got %v", err)
@@ -322,6 +363,7 @@ func TestPreSearchAndAnnotateErrorHandling(t *testing.T) {
 	// Unknown field in /v1alpha1/pre-search response fails strictly.
 	preStatus = http.StatusOK
 	preBody = `{"paths":[],"bogus":1}`
+
 	_, err = pt.PreSearch.PreSearch(t.Context(), tools.PreSearchRequest{Tool: "semantic_search", HEAD: head})
 	if err == nil || !strings.Contains(err.Error(), "unknown field") {
 		t.Errorf("unknown field in pre-search: got %v", err)
@@ -330,6 +372,7 @@ func TestPreSearchAndAnnotateErrorHandling(t *testing.T) {
 	// PreSearch 4 MiB response cap.
 	preStatus = http.StatusOK
 	preBody = `{"paths":["` + strings.Repeat("a", (4<<20)+100) + `"]}`
+
 	_, err = pt.PreSearch.PreSearch(t.Context(), tools.PreSearchRequest{Tool: "semantic_search", HEAD: head})
 	if err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Errorf("pre-search oversize: got %v", err)
@@ -338,6 +381,7 @@ func TestPreSearchAndAnnotateErrorHandling(t *testing.T) {
 	// Annotate 400 userError maps to UserError.
 	annStatus = http.StatusBadRequest
 	annBody = `{"userError":"bad annotate request"}`
+
 	_, err = pt.Annotate.Annotate(t.Context(), tools.AnnotateRequest{Tool: "semantic_search", HEAD: head})
 	if err == nil || err.Error() != "bad annotate request" {
 		t.Errorf("annotate 400 userError: got %v", err)
@@ -346,6 +390,7 @@ func TestPreSearchAndAnnotateErrorHandling(t *testing.T) {
 	// Annotate 4 MiB response cap.
 	annStatus = http.StatusOK
 	annBody = `{"annotations":{"` + strings.Repeat("a", (4<<20)+100) + `":[]}}`
+
 	_, err = pt.Annotate.Annotate(t.Context(), tools.AnnotateRequest{Tool: "semantic_search", HEAD: head})
 	if err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Errorf("annotate oversize: got %v", err)
@@ -356,10 +401,12 @@ func TestPreSearchAndAnnotateErrorHandling(t *testing.T) {
 // body and wants an error containing want.
 func checkLoadFails(t *testing.T, body, tool, want string) {
 	t.Helper()
+
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(ts.Close)
+
 	_, err := plugin.Load(t.Context(), config.Plugin{Name: "sem", Endpoint: ts.URL, Tools: []string{tool}}, nil)
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("got %v, want an error containing %q", err, want)
