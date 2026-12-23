@@ -52,4 +52,4 @@ The script stores repositories and index files in `~/.cache/zoekt-mcp-server`. S
 ## Documentation
 
 - [Server reference](docs/reference.md) covers tools, configuration, authentication, HTTP responses, and audit logs.
-- [Contributing](CONTRIBUTING.md) covers development and tests.
+- [Contributing](.github/CONTRIBUTING.md) covers development and tests.
