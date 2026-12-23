@@ -37,75 +37,15 @@ func CheckGoogle(t *testing.T, base, publicURL string, ti *Tokeninfo) {
 	})
 
 	t.Run("metadata", func(t *testing.T) {
-		want := map[string]any{
-			"resource":                 publicURL + "/mcp",
-			"authorization_servers":    []any{"https://accounts.google.com"},
-			"scopes_supported":         []any{"email"},
-			"bearer_methods_supported": []any{"header"},
-		}
-		for _, path := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"} {
-			resp, err := http.Get(base + path) //nolint:noctx // A test request that the test's timeout bounds.
-			if err != nil {
-				t.Fatal(err)
-			}
-			var got map[string]any
-			err = json.NewDecoder(resp.Body).Decode(&got)
-			_ = resp.Body.Close()
-			if err != nil || resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/json" {
-				t.Fatalf("GET %s: %d %s, %v", path, resp.StatusCode, resp.Header.Get("Content-Type"), err)
-			}
-			if !reflect.DeepEqual(got, want) {
-				t.Errorf("GET %s = %v, want %v", path, got, want)
-			}
-		}
+		checkGoogleMetadata(t, base, publicURL)
 	})
 
 	t.Run("a valid token reaches tools/call and is verified once", func(t *testing.T) {
-		if n := ti.Calls(Valid); n != 0 {
-			t.Fatalf("tokeninfo has already seen Valid %d times", n)
-		}
-		cs := Connect(t, endpoint, Valid)
-		listed, err := cs.ListTools(t.Context(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		names := make([]string, 0, len(listed.Tools))
-		for _, tool := range listed.Tools {
-			names = append(names, tool.Name)
-		}
-		for _, want := range tools.Tools() {
-			if !slices.Contains(names, string(want)) {
-				t.Errorf("tools/list = %v, want it to hold %s", names, want)
-			}
-		}
-		for range 3 {
-			res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: string(tools.ListRepos), Arguments: map[string]any{"query": ""}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if res.IsError {
-				t.Fatalf("list_repos returned a tool error: %v", res.Content)
-			}
-		}
-		if n := ti.Calls(Valid); n != 1 {
-			t.Errorf("tokeninfo saw Valid %d times over one session of five requests, want 1", n)
-		}
+		checkGoogleValidToken(t, endpoint, ti)
 	})
 
 	t.Run("refused tokens are 401", func(t *testing.T) {
-		challenge := `Bearer error="invalid_token", ` + challengeParams
-		for _, token := range []string{OtherClient, Unverified, Expired, NoEmailScope, Revoked} {
-			resp := Post(t, endpoint, token)
-			if resp.Status != http.StatusUnauthorized || !strings.HasPrefix(resp.Body, "invalid token") {
-				t.Errorf("%s: %d %q, want 401 invalid token", token, resp.Status, resp.Body)
-			}
-			if got := resp.Header.Values("WWW-Authenticate"); !slices.Equal(got, []string{challenge}) {
-				t.Errorf("%s: WWW-Authenticate = %q, want %q", token, got, challenge)
-			}
-			if strings.Contains(resp.Body, token) {
-				t.Errorf("%s: the body quotes the token: %q", token, resp.Body)
-			}
-		}
+		checkRefusedTokens(t, endpoint, `Bearer error="invalid_token", `+challengeParams)
 	})
 
 	t.Run("a valid token of another domain is 403", func(t *testing.T) {
@@ -129,6 +69,80 @@ func CheckGoogle(t *testing.T, base, publicURL string, ti *Tokeninfo) {
 			t.Error("tokeninfo was not asked")
 		}
 	})
+}
+
+func checkGoogleMetadata(t *testing.T, base, publicURL string) {
+	t.Helper()
+	want := map[string]any{
+		"resource":                 publicURL + "/mcp",
+		"authorization_servers":    []any{"https://accounts.google.com"},
+		"scopes_supported":         []any{"email"},
+		"bearer_methods_supported": []any{"header"},
+	}
+	for _, path := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"} {
+		resp, err := http.Get(base + path) //nolint:noctx // A test request that the test's timeout bounds.
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		err = json.NewDecoder(resp.Body).Decode(&got)
+		_ = resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/json" {
+			t.Fatalf("GET %s: %d %s, %v", path, resp.StatusCode, resp.Header.Get("Content-Type"), err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("GET %s = %v, want %v", path, got, want)
+		}
+	}
+}
+
+func checkGoogleValidToken(t *testing.T, endpoint string, ti *Tokeninfo) {
+	t.Helper()
+	if n := ti.Calls(Valid); n != 0 {
+		t.Fatalf("tokeninfo has already seen Valid %d times", n)
+	}
+	cs := Connect(t, endpoint, Valid)
+	listed, err := cs.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(listed.Tools))
+	for _, tool := range listed.Tools {
+		names = append(names, tool.Name)
+	}
+	for _, want := range tools.Tools() {
+		if !slices.Contains(names, string(want)) {
+			t.Errorf("tools/list = %v, want it to hold %s", names, want)
+		}
+	}
+	for range 3 {
+		res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: string(tools.ListRepos), Arguments: map[string]any{"query": ""}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.IsError {
+			t.Fatalf("list_repos returned a tool error: %v", res.Content)
+		}
+	}
+	if n := ti.Calls(Valid); n != 1 {
+		t.Errorf("tokeninfo saw Valid %d times over one session of five requests, want 1", n)
+	}
+}
+
+func checkRefusedTokens(t *testing.T, endpoint, challenge string) {
+	t.Helper()
+	for _, token := range []string{OtherClient, Unverified, Expired, NoEmailScope, Revoked} {
+		resp := Post(t, endpoint, token)
+		if resp.Status != http.StatusUnauthorized || !strings.HasPrefix(resp.Body, "invalid token") {
+			t.Errorf("%s: %d %q, want 401 invalid token", token, resp.Status, resp.Body)
+		}
+		if got := resp.Header.Values("WWW-Authenticate"); !slices.Equal(got, []string{challenge}) {
+			t.Errorf("%s: WWW-Authenticate = %q, want %q", token, got, challenge)
+		}
+		if strings.Contains(resp.Body, token) {
+			t.Errorf("%s: the body quotes the token: %q", token, resp.Body)
+		}
+	}
 }
 
 // Response records an HTTP status, headers, and body for authentication assertions.

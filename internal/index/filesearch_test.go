@@ -380,72 +380,11 @@ func TestSearchFilesAnnotations(t *testing.T) {
 	t.Parallel()
 	head := index.IndexedHEAD{Repo: allowed, Commit: headSHA1}
 	content := []byte("package main\r\n\r\nfunc alpha() {}\r\nfunc beta() {}\r\n")
-	wantSum := sha256.Sum256(content)
-	wantHex := hex.EncodeToString(wantSum[:])
 	alphaIdx := bytes.Index(content, []byte("alpha"))
-	betaIdx := bytes.Index(content, []byte("beta"))
 
 	t.Run("sends digests only, deduplicates, merges without duplicating lexical lines", func(t *testing.T) {
 		t.Parallel()
-		fake := &fakezoekt.Server{
-			OnList: func(query.Q) (*zoekt.RepoList, error) {
-				return repoListWithHEAD(allowed, headSHA1), nil
-			},
-			OnSearch: func(_ query.Q, opts *zoekt.SearchOptions) (*zoekt.SearchResult, error) {
-				if !opts.Whole {
-					t.Error("expected Whole=true when Annotate callback is set")
-				}
-				return &zoekt.SearchResult{
-					FileCount: 1, MatchCount: 1,
-					Files: []zoekt.FileMatch{{
-						Repository: allowed,
-						FileName:   "main.go",
-						Version:    headSHA1,
-						Content:    content,
-						LineMatches: []zoekt.LineMatch{
-							{LineNumber: 3, Line: []byte("func alpha() {}\r\n")},
-						},
-					}},
-				}, nil
-			},
-		}
-		view := index.New(fakezoekt.Dial(t, fake)).View(index.Only(allowed))
-		var gotDigests []index.FileDigest
-		hits, err := view.SearchFiles(t.Context(), index.FileSearchRequest{
-			HEAD:  head,
-			Paths: []string{"main.go"},
-			Query: "alpha",
-			Annotate: func(_ context.Context, digests []index.FileDigest) (map[string][]index.Annotation, error) {
-				gotDigests = digests
-				return map[string][]index.Annotation{
-					"main.go": {
-						{Start: alphaIdx, End: alphaIdx + 5, Kind: "def"},
-						{Start: betaIdx, End: betaIdx + 4, Kind: "call.site"},
-						{Start: betaIdx, End: betaIdx + 4, Kind: "call.site"}, // duplicate
-						{Start: betaIdx + 1, End: betaIdx + 3, Kind: "ref"},   // same line
-					},
-				}, nil
-			},
-		}, index.Want{Files: 5, ContextLines: 1})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(gotDigests) != 1 || gotDigests[0] != (index.FileDigest{Path: "main.go", SHA256: wantHex, Size: len(content)}) {
-			t.Fatalf("digests = %+v, want sha256=%s size=%d", gotDigests, wantHex, len(content))
-		}
-		if hits.MatchCount != 2 {
-			t.Errorf("MatchCount = %d, want 2", hits.MatchCount)
-		}
-		matches := hits.Files[0].Matches
-		if len(matches) != 2 {
-			t.Fatalf("got %d matches (%+v), want 2", len(matches), matches)
-		}
-		if matches[0].Line != 3 || matches[0].Kind != "def" {
-			t.Errorf("match[0] = %+v, want line 3 with kind def", matches[0])
-		}
-		if matches[1].Line != 4 || matches[1].Text != "func beta() {}" || matches[1].Kind != "call.site" || !slices.Equal(matches[1].Before, []string{"func alpha() {}"}) {
-			t.Errorf("match[1] = %+v", matches[1])
-		}
+		checkAnnotationsMerge(t, head, content)
 	})
 
 	t.Run("places annotated lines before lexical matches", func(t *testing.T) {
@@ -511,16 +450,7 @@ func TestSearchFilesAnnotations(t *testing.T) {
 	t.Run("caps rendered line at 2048 bytes and preserves valid utf-8", func(t *testing.T) {
 		t.Parallel()
 		longLine := append([]byte(strings.Repeat("é", 1500)), '\n')
-		fake := &fakezoekt.Server{
-			OnList: func(query.Q) (*zoekt.RepoList, error) { return repoListWithHEAD(allowed, headSHA1), nil },
-			OnSearch: func(query.Q, *zoekt.SearchOptions) (*zoekt.SearchResult, error) {
-				return &zoekt.SearchResult{
-					FileCount: 1,
-					Files:     []zoekt.FileMatch{{Repository: allowed, FileName: "u.go", Version: headSHA1, Content: longLine}},
-				}, nil
-			},
-		}
-		view := index.New(fakezoekt.Dial(t, fake)).View(index.Only(allowed))
+		view := oneFileView(t, "u.go", longLine)
 		hits, err := view.SearchFiles(t.Context(), index.FileSearchRequest{
 			HEAD:  head,
 			Paths: []string{"u.go"},
@@ -539,41 +469,7 @@ func TestSearchFilesAnnotations(t *testing.T) {
 
 	t.Run("extracts before and after context across line boundaries", func(t *testing.T) {
 		t.Parallel()
-		fake := &fakezoekt.Server{
-			OnList: func(query.Q) (*zoekt.RepoList, error) { return repoListWithHEAD(allowed, headSHA1), nil },
-			OnSearch: func(query.Q, *zoekt.SearchOptions) (*zoekt.SearchResult, error) {
-				return &zoekt.SearchResult{
-					FileCount: 1,
-					Files:     []zoekt.FileMatch{{Repository: allowed, FileName: "main.go", Version: headSHA1, Content: content}},
-				}, nil
-			},
-		}
-		view := index.New(fakezoekt.Dial(t, fake)).View(index.Only(allowed))
-		hits, err := view.SearchFiles(t.Context(), index.FileSearchRequest{
-			HEAD:  head,
-			Paths: []string{"main.go"},
-			Annotate: func(context.Context, []index.FileDigest) (map[string][]index.Annotation, error) {
-				return map[string][]index.Annotation{
-					"main.go": {
-						{Start: 0, End: 7, Kind: "pkg"},
-						{Start: alphaIdx, End: alphaIdx + 5, Kind: "def"},
-					},
-				}, nil
-			},
-		}, index.Want{Files: 5, ContextLines: 2})
-		if err != nil {
-			t.Fatal(err)
-		}
-		matches := hits.Files[0].Matches
-		if len(matches) != 2 {
-			t.Fatalf("got %d matches, want 2", len(matches))
-		}
-		if matches[0].Line != 1 || matches[0].Before != nil || !slices.Equal(matches[0].After, []string{"", "func alpha() {}"}) {
-			t.Errorf("match[0] = %+v", matches[0])
-		}
-		if matches[1].Line != 3 || !slices.Equal(matches[1].Before, []string{"package main", ""}) || !slices.Equal(matches[1].After, []string{"func beta() {}"}) {
-			t.Errorf("match[1] = %+v", matches[1])
-		}
+		checkAnnotationContext(t, head, content)
 	})
 
 	t.Run("rejects invalid annotations and oversized content", func(t *testing.T) {
@@ -594,16 +490,7 @@ func TestSearchFilesAnnotations(t *testing.T) {
 		for name, annotations := range badAnnotations {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				fake := &fakezoekt.Server{
-					OnList: func(query.Q) (*zoekt.RepoList, error) { return repoListWithHEAD(allowed, headSHA1), nil },
-					OnSearch: func(query.Q, *zoekt.SearchOptions) (*zoekt.SearchResult, error) {
-						return &zoekt.SearchResult{
-							FileCount: 1,
-							Files:     []zoekt.FileMatch{{Repository: allowed, FileName: "main.go", Version: headSHA1, Content: content}},
-						}, nil
-					},
-				}
-				view := index.New(fakezoekt.Dial(t, fake)).View(index.Only(allowed))
+				view := oneFileView(t, "main.go", content)
 				_, err := view.SearchFiles(t.Context(), index.FileSearchRequest{
 					HEAD:  head,
 					Paths: []string{"main.go"},
@@ -618,16 +505,7 @@ func TestSearchFilesAnnotations(t *testing.T) {
 		}
 
 		// File content > 1 MiB when Annotate != nil.
-		fake := &fakezoekt.Server{
-			OnList: func(query.Q) (*zoekt.RepoList, error) { return repoListWithHEAD(allowed, headSHA1), nil },
-			OnSearch: func(query.Q, *zoekt.SearchOptions) (*zoekt.SearchResult, error) {
-				return &zoekt.SearchResult{
-					FileCount: 1,
-					Files:     []zoekt.FileMatch{{Repository: allowed, FileName: "big.go", Version: headSHA1, Content: make([]byte, (1<<20)+1)}},
-				}, nil
-			},
-		}
-		view := index.New(fakezoekt.Dial(t, fake)).View(index.Only(allowed))
+		view := oneFileView(t, "big.go", make([]byte, (1<<20)+1))
 		_, err := view.SearchFiles(t.Context(), index.FileSearchRequest{
 			HEAD:  head,
 			Paths: []string{"big.go"},
@@ -640,4 +518,117 @@ func TestSearchFilesAnnotations(t *testing.T) {
 			t.Error("expected error for >1 MiB content with Annotate")
 		}
 	})
+}
+
+// oneFileView answers every search with one file of allowed at headSHA1.
+func oneFileView(t *testing.T, name string, content []byte) index.View {
+	t.Helper()
+	fake := &fakezoekt.Server{
+		OnList: func(query.Q) (*zoekt.RepoList, error) { return repoListWithHEAD(allowed, headSHA1), nil },
+		OnSearch: func(query.Q, *zoekt.SearchOptions) (*zoekt.SearchResult, error) {
+			return &zoekt.SearchResult{
+				FileCount: 1,
+				Files:     []zoekt.FileMatch{{Repository: allowed, FileName: name, Version: headSHA1, Content: content}},
+			}, nil
+		},
+	}
+	return index.New(fakezoekt.Dial(t, fake)).View(index.Only(allowed))
+}
+
+func checkAnnotationsMerge(t *testing.T, head index.IndexedHEAD, content []byte) {
+	t.Helper()
+	wantSum := sha256.Sum256(content)
+	wantHex := hex.EncodeToString(wantSum[:])
+	alphaIdx := bytes.Index(content, []byte("alpha"))
+	betaIdx := bytes.Index(content, []byte("beta"))
+	fake := &fakezoekt.Server{
+		OnList: func(query.Q) (*zoekt.RepoList, error) {
+			return repoListWithHEAD(allowed, headSHA1), nil
+		},
+		OnSearch: func(_ query.Q, opts *zoekt.SearchOptions) (*zoekt.SearchResult, error) {
+			if !opts.Whole {
+				t.Error("expected Whole=true when Annotate callback is set")
+			}
+			return &zoekt.SearchResult{
+				FileCount: 1, MatchCount: 1,
+				Files: []zoekt.FileMatch{{
+					Repository: allowed,
+					FileName:   "main.go",
+					Version:    headSHA1,
+					Content:    content,
+					LineMatches: []zoekt.LineMatch{
+						{LineNumber: 3, Line: []byte("func alpha() {}\r\n")},
+					},
+				}},
+			}, nil
+		},
+	}
+	view := index.New(fakezoekt.Dial(t, fake)).View(index.Only(allowed))
+	var gotDigests []index.FileDigest
+	hits, err := view.SearchFiles(t.Context(), index.FileSearchRequest{
+		HEAD:  head,
+		Paths: []string{"main.go"},
+		Query: "alpha",
+		Annotate: func(_ context.Context, digests []index.FileDigest) (map[string][]index.Annotation, error) {
+			gotDigests = digests
+			return map[string][]index.Annotation{
+				"main.go": {
+					{Start: alphaIdx, End: alphaIdx + 5, Kind: "def"},
+					{Start: betaIdx, End: betaIdx + 4, Kind: "call.site"},
+					{Start: betaIdx, End: betaIdx + 4, Kind: "call.site"}, // duplicate
+					{Start: betaIdx + 1, End: betaIdx + 3, Kind: "ref"},   // same line
+				},
+			}, nil
+		},
+	}, index.Want{Files: 5, ContextLines: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gotDigests) != 1 || gotDigests[0] != (index.FileDigest{Path: "main.go", SHA256: wantHex, Size: len(content)}) {
+		t.Fatalf("digests = %+v, want sha256=%s size=%d", gotDigests, wantHex, len(content))
+	}
+	if hits.MatchCount != 2 {
+		t.Errorf("MatchCount = %d, want 2", hits.MatchCount)
+	}
+	matches := hits.Files[0].Matches
+	if len(matches) != 2 {
+		t.Fatalf("got %d matches (%+v), want 2", len(matches), matches)
+	}
+	if matches[0].Line != 3 || matches[0].Kind != "def" {
+		t.Errorf("match[0] = %+v, want line 3 with kind def", matches[0])
+	}
+	if matches[1].Line != 4 || matches[1].Text != "func beta() {}" || matches[1].Kind != "call.site" || !slices.Equal(matches[1].Before, []string{"func alpha() {}"}) {
+		t.Errorf("match[1] = %+v", matches[1])
+	}
+}
+
+func checkAnnotationContext(t *testing.T, head index.IndexedHEAD, content []byte) {
+	t.Helper()
+	alphaIdx := bytes.Index(content, []byte("alpha"))
+	view := oneFileView(t, "main.go", content)
+	hits, err := view.SearchFiles(t.Context(), index.FileSearchRequest{
+		HEAD:  head,
+		Paths: []string{"main.go"},
+		Annotate: func(context.Context, []index.FileDigest) (map[string][]index.Annotation, error) {
+			return map[string][]index.Annotation{
+				"main.go": {
+					{Start: 0, End: 7, Kind: "pkg"},
+					{Start: alphaIdx, End: alphaIdx + 5, Kind: "def"},
+				},
+			}, nil
+		},
+	}, index.Want{Files: 5, ContextLines: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	matches := hits.Files[0].Matches
+	if len(matches) != 2 {
+		t.Fatalf("got %d matches, want 2", len(matches))
+	}
+	if matches[0].Line != 1 || matches[0].Before != nil || !slices.Equal(matches[0].After, []string{"", "func alpha() {}"}) {
+		t.Errorf("match[0] = %+v", matches[0])
+	}
+	if matches[1].Line != 3 || !slices.Equal(matches[1].Before, []string{"package main", ""}) || !slices.Equal(matches[1].After, []string{"func beta() {}"}) {
+		t.Errorf("match[1] = %+v", matches[1])
+	}
 }

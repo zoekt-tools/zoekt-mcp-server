@@ -94,14 +94,7 @@ func TestPermissionsOverHTTP(t *testing.T) {
 	forbiddenOwner, forbiddenName, _ := githubName(forbidden)
 	absent := "github.com/" + forbiddenOwner + "/zz-absent-e2e"
 
-	term := ""
-	for _, candidate := range []string{"hello", "func|def|class|package|import", "."} {
-		if direct.search(t, "repo:^"+regexp.QuoteMeta(forbidden)+"$ "+candidate, &zoekt.SearchOptions{MaxDocDisplayCount: 1}).FileCount > 0 &&
-			direct.search(t, "repo:^"+regexp.QuoteMeta(allowed)+"$ "+candidate, &zoekt.SearchOptions{MaxDocDisplayCount: 1}).FileCount > 0 {
-			term = candidate
-			break
-		}
-	}
+	term := commonTerm(t, direct, allowed, forbidden)
 	forbiddenPaths := direct.search(t, "repo:^"+regexp.QuoteMeta(forbidden)+"$ "+term, &zoekt.SearchOptions{MaxDocDisplayCount: 1})
 	if term == "" || len(forbiddenPaths.Files) == 0 {
 		t.Fatalf("no term matches in both %s and %s, so nothing could leak", allowed, forbidden)
@@ -218,20 +211,12 @@ authorization:
 		}
 	}
 
-	{
-		mallory := authtest.Connect(t, base+"/mcp", authtest.OtherDomain)
-		for tool, args := range map[string]map[string]any{
-			"list_repos":     {"query": ""},
-			"keyword_search": {"query": "type:symbol /" + term + "/"},
-			"read_file":      {"repo": allowed, "path": forbiddenPath},
-			"list_files":     {"repo": forbidden},
-		} {
-			text, isError := call(t, mallory, tool, args)
-			if isError || !strings.HasPrefix(text, "No GitHub account is linked to your email") || strings.Contains(text, "github.com/") {
-				t.Errorf("%s as an unlinked caller: %q (error %v), want only the reason", tool, text, isError)
-			}
-		}
-	}
+	checkUnlinkedCaller(t, authtest.Connect(t, base+"/mcp", authtest.OtherDomain), map[string]map[string]any{
+		"list_repos":     {"query": ""},
+		"keyword_search": {"query": "type:symbol /" + term + "/"},
+		"read_file":      {"repo": allowed, "path": forbiddenPath},
+		"list_files":     {"repo": forbidden},
+	})
 
 	if n := len(gh.Requests()); n != githubCalls {
 		t.Errorf("the tool calls made %d GitHub requests, want none", n-githubCalls)
@@ -252,6 +237,33 @@ authorization:
 	if strings.Contains(log, forbidden) {
 		t.Errorf("the server's log names %s:\n%s", forbidden, log)
 	}
+	checkGitHubUserAudit(t, log, forbidden)
+}
+
+// commonTerm is a search term that matches files in both repositories.
+func commonTerm(t *testing.T, direct zoektDirect, allowed, forbidden string) string {
+	t.Helper()
+	for _, candidate := range []string{"hello", "func|def|class|package|import", "."} {
+		if direct.search(t, "repo:^"+regexp.QuoteMeta(forbidden)+"$ "+candidate, &zoekt.SearchOptions{MaxDocDisplayCount: 1}).FileCount > 0 &&
+			direct.search(t, "repo:^"+regexp.QuoteMeta(allowed)+"$ "+candidate, &zoekt.SearchOptions{MaxDocDisplayCount: 1}).FileCount > 0 {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func checkUnlinkedCaller(t *testing.T, cs *mcp.ClientSession, calls map[string]map[string]any) {
+	t.Helper()
+	for tool, args := range calls {
+		text, isError := call(t, cs, tool, args)
+		if isError || !strings.HasPrefix(text, "No GitHub account is linked to your email") || strings.Contains(text, "github.com/") {
+			t.Errorf("%s as an unlinked caller: %q (error %v), want only the reason", tool, text, isError)
+		}
+	}
+}
+
+func checkGitHubUserAudit(t *testing.T, log, forbidden string) {
+	t.Helper()
 	var unlinked, linked int
 	for _, line := range auditLines(t, log, forbidden) {
 		switch line["github_user"] {

@@ -1,6 +1,7 @@
 package authn_test
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/base64"
 	"log/slog"
@@ -35,7 +36,12 @@ func challenge(v string) string {
 
 func newProvider(t *testing.T, cfg config.Authentication) *authn.Provider {
 	t.Helper()
-	p, err := authn.NewProvider(cfg, webClient, []byte(webSecret), &http.Client{Timeout: 5 * time.Second}, slog.New(slog.DiscardHandler))
+	return newProviderWithSecret(t, cfg, webSecret)
+}
+
+func newProviderWithSecret(t *testing.T, cfg config.Authentication, secret string) *authn.Provider {
+	t.Helper()
+	p, err := authn.NewProvider(cfg, webClient, []byte(secret), &http.Client{Timeout: 5 * time.Second}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,21 +136,9 @@ func TestProviderExchange(t *testing.T) {
 				iss.SignIn(*tt.signIn)
 			}
 			iss.TamperIDToken(tt.claims)
-			p := newProvider(t, oidcConfig(iss))
-			if tt.secret != "" {
-				var err error
-				if p, err = authn.NewProvider(oidcConfig(iss), webClient, []byte(tt.secret), http.DefaultClient, slog.New(slog.DiscardHandler)); err != nil {
-					t.Fatal(err)
-				}
-			}
+			p := newProviderWithSecret(t, oidcConfig(iss), cmp.Or(tt.secret, webSecret))
 			code := signIn(t, p, tt.request)
-			v, n := verifier, nonce
-			if tt.verifier != "" {
-				v = tt.verifier
-			}
-			if tt.nonce != "" {
-				n = tt.nonce
-			}
+			v, n := cmp.Or(tt.verifier, verifier), cmp.Or(tt.nonce, nonce)
 			caller, err := p.Exchange(t.Context(), code, v, redirect, n)
 			if tt.replay {
 				if err != nil {

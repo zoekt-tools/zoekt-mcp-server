@@ -40,13 +40,16 @@ func serve(args []string, stderr io.Writer) int {
 		fs.Usage()
 		return exitUsage
 	}
+	return runServer(*configPath, *logLevel, stderr)
+}
 
-	logger, err := cli.NewLogger(stderr, "server", *logLevel)
+func runServer(configPath, logLevel string, stderr io.Writer) int {
+	logger, err := cli.NewLogger(stderr, "server", logLevel)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return exitUsage
 	}
-	cfg, err := config.Load(*configPath)
+	cfg, err := config.Load(configPath)
 	if err != nil {
 		logger.Error("invalid configuration", "error", err)
 		return exitUsage

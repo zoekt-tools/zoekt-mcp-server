@@ -324,27 +324,35 @@ func (k jwk) publicKey() (any, bool) {
 	}
 	switch {
 	case k.Kty == "RSA" && (k.Alg == "" || k.Alg == jwt.SigningMethodRS256.Alg()):
-		n, errN := decodeB64(k.N)
-		e, errE := decodeB64(k.E)
-		if errN != nil || errE != nil || len(e) == 0 || len(e) > 4 {
-			return nil, false
-		}
-		exp := 0
-		for _, b := range e {
-			exp = exp<<bitsPerByte | int(b)
-		}
-		key := &rsa.PublicKey{N: new(big.Int).SetBytes(n), E: exp}
-		return key, key.N.BitLen() >= 2048 && key.E > 1
+		return k.rsaKey()
 	case k.Kty == "EC" && k.Crv == "P-256" && (k.Alg == "" || k.Alg == jwt.SigningMethodES256.Alg()):
-		x, errX := decodeB64(k.X)
-		y, errY := decodeB64(k.Y)
-		if errX != nil || errY != nil || len(x) != 32 || len(y) != 32 {
-			return nil, false
-		}
-		key, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), append(append([]byte{4}, x...), y...))
-		return key, err == nil
+		return k.p256Key()
 	}
 	return nil, false
+}
+
+func (k jwk) rsaKey() (*rsa.PublicKey, bool) {
+	n, errN := decodeB64(k.N)
+	e, errE := decodeB64(k.E)
+	if errN != nil || errE != nil || len(e) == 0 || len(e) > 4 {
+		return nil, false
+	}
+	exp := 0
+	for _, b := range e {
+		exp = exp<<bitsPerByte | int(b)
+	}
+	key := &rsa.PublicKey{N: new(big.Int).SetBytes(n), E: exp}
+	return key, key.N.BitLen() >= 2048 && key.E > 1
+}
+
+func (k jwk) p256Key() (*ecdsa.PublicKey, bool) {
+	x, errX := decodeB64(k.X)
+	y, errY := decodeB64(k.Y)
+	if errX != nil || errY != nil || len(x) != 32 || len(y) != 32 {
+		return nil, false
+	}
+	key, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), append(append([]byte{4}, x...), y...))
+	return key, err == nil
 }
 
 func decodeB64(s string) ([]byte, error) {

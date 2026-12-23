@@ -158,33 +158,15 @@ func TestLoadFailures(t *testing.T) {
 
 	t.Run("missing configured tool", func(t *testing.T) {
 		t.Parallel()
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte(validToolsJSON))
-		}))
-		t.Cleanup(ts.Close)
-		_, err := plugin.Load(t.Context(), config.Plugin{
-			Name: "sem", Endpoint: ts.URL, Tools: []string{"not_advertised"},
-		}, nil)
-		if err == nil || !strings.Contains(err.Error(), "not advertised") {
-			t.Errorf("got %v, want missing tool error", err)
-		}
+		checkLoadFails(t, validToolsJSON, "not_advertised", "not advertised")
 	})
 
 	t.Run("duplicate tool in sidecar response", func(t *testing.T) {
 		t.Parallel()
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte(`{"tools":[
+		checkLoadFails(t, `{"tools":[
 				{"name":"semantic_search","inputSchema":{"type":"object","properties":{"repo":{"type":"string"}},"required":["repo"]},"repoArg":"repo","extensionPoints":["pre_search"]},
 				{"name":"semantic_search","inputSchema":{"type":"object","properties":{"repo":{"type":"string"}},"required":["repo"]},"repoArg":"repo","extensionPoints":["pre_search"]}
-			]}`))
-		}))
-		t.Cleanup(ts.Close)
-		_, err := plugin.Load(t.Context(), config.Plugin{
-			Name: "sem", Endpoint: ts.URL, Tools: []string{"semantic_search"},
-		}, nil)
-		if err == nil || !strings.Contains(err.Error(), "duplicate tool") {
-			t.Errorf("got %v, want duplicate tool error", err)
-		}
+			]}`, "semantic_search", "duplicate tool")
 	})
 
 	t.Run("invalid extension points", func(t *testing.T) {
@@ -221,16 +203,7 @@ func TestLoadFailures(t *testing.T) {
 		for name, tc := range cases {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-					_, _ = w.Write([]byte(tc.body))
-				}))
-				t.Cleanup(ts.Close)
-				_, err := plugin.Load(t.Context(), config.Plugin{
-					Name: "sem", Endpoint: ts.URL, Tools: []string{"semantic_search"},
-				}, nil)
-				if err == nil || !strings.Contains(err.Error(), tc.want) {
-					t.Errorf("got %v, want error containing %q", err, tc.want)
-				}
+				checkLoadFails(t, tc.body, "semantic_search", tc.want)
 			})
 		}
 	})
@@ -261,16 +234,7 @@ func TestLoadFailures(t *testing.T) {
 		for name, tc := range cases {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-					_, _ = w.Write([]byte(tc.body))
-				}))
-				t.Cleanup(ts.Close)
-				_, err := plugin.Load(t.Context(), config.Plugin{
-					Name: "sem", Endpoint: ts.URL, Tools: []string{"semantic_search"},
-				}, nil)
-				if err == nil || !strings.Contains(err.Error(), tc.want) {
-					t.Errorf("got %v, want error containing %q", err, tc.want)
-				}
+				checkLoadFails(t, tc.body, "semantic_search", tc.want)
 			})
 		}
 	})
@@ -291,30 +255,12 @@ func TestLoadFailures(t *testing.T) {
 
 	t.Run("rejects unknown json fields", func(t *testing.T) {
 		t.Parallel()
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte(`{"tools":[],"extra":true}`))
-		}))
-		t.Cleanup(ts.Close)
-		_, err := plugin.Load(t.Context(), config.Plugin{
-			Name: "sem", Endpoint: ts.URL, Tools: []string{"semantic_search"},
-		}, nil)
-		if err == nil || !strings.Contains(err.Error(), "unknown field") {
-			t.Errorf("got %v, want unknown field error", err)
-		}
+		checkLoadFails(t, `{"tools":[],"extra":true}`, "semantic_search", "unknown field")
 	})
 
 	t.Run("enforces 1 mib response cap on /v1alpha1/tools", func(t *testing.T) {
 		t.Parallel()
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte(`{"tools":[{"name":"semantic_search","description":"` + strings.Repeat("a", (1<<20)+100) + `"}]}`))
-		}))
-		t.Cleanup(ts.Close)
-		_, err := plugin.Load(t.Context(), config.Plugin{
-			Name: "sem", Endpoint: ts.URL, Tools: []string{"semantic_search"},
-		}, nil)
-		if err == nil || !strings.Contains(err.Error(), "exceeds") {
-			t.Errorf("got %v, want size cap error", err)
-		}
+		checkLoadFails(t, `{"tools":[{"name":"semantic_search","description":"`+strings.Repeat("a", (1<<20)+100)+`"}]}`, "semantic_search", "exceeds")
 	})
 
 	t.Run("rejects non-loopback http or query in endpoint", func(t *testing.T) {
@@ -403,5 +349,19 @@ func TestPreSearchAndAnnotateErrorHandling(t *testing.T) {
 	_, err = pt.Annotate.Annotate(t.Context(), tools.AnnotateRequest{Tool: "semantic_search", HEAD: head})
 	if err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Errorf("annotate oversize: got %v", err)
+	}
+}
+
+// checkLoadFails loads tool from a sidecar that answers every request with
+// body and wants an error containing want.
+func checkLoadFails(t *testing.T, body, tool, want string) {
+	t.Helper()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(ts.Close)
+	_, err := plugin.Load(t.Context(), config.Plugin{Name: "sem", Endpoint: ts.URL, Tools: []string{tool}}, nil)
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("got %v, want an error containing %q", err, want)
 	}
 }

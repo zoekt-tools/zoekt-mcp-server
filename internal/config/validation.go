@@ -18,46 +18,68 @@ import (
 
 var domainRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 
+// problems collects every validation failure so that one run reports them
+// all.
+type problems []string
+
+func (ps *problems) addf(format string, args ...any) {
+	*ps = append(*ps, fmt.Sprintf(format, args...))
+}
+
+func (ps *problems) add(more ...string) {
+	*ps = append(*ps, more...)
+}
+
 func (c *Config) validate() error {
-	var problems []string
-	add := func(format string, args ...any) {
-		problems = append(problems, fmt.Sprintf(format, args...))
-	}
-
+	var ps problems
 	if c.Version != SupportedVersion {
-		add("version: unsupported configuration version %d (supported: %d)", c.Version, SupportedVersion)
+		ps.addf("version: unsupported configuration version %d (supported: %d)", c.Version, SupportedVersion)
 	}
-
 	if c.Zoekt.Address == "" {
-		add("zoekt.address: required")
+		ps.addf("zoekt.address: required")
 	} else if !hostPort(c.Zoekt.Address) {
-		add("zoekt.address: must be host:port")
+		ps.addf("zoekt.address: must be host:port")
 	}
+	ps.add(validateListen(c.Listen)...)
+	ps.add(validateAuthentication(c.Authentication, c.Listen)...)
+	pluginTools, pluginProblems := validatePlugins(c.Plugins)
+	ps.add(pluginProblems...)
+	ps.add(validateToolRules(c.Authorization.Tools, c.Authentication, pluginTools)...)
+	ps.add(validateRepositories(c.Authorization.Repositories, c.Authentication)...)
+	if len(ps) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w:\n%s", errInvalid, strings.Join(ps, "\n"))
+}
 
-	l := c.Listen
+func validateListen(l Listen) []string {
+	var ps problems
 	switch {
 	case l.Stdio != nil && l.HTTP != nil:
-		add("listen: only one of stdio or http may be set")
+		ps.addf("listen: only one of stdio or http may be set")
 	case l.Stdio == nil && l.HTTP == nil:
-		add("listen: one of stdio or http is required, as in stdio: {}")
+		ps.addf("listen: one of stdio or http is required, as in stdio: {}")
 	case l.HTTP != nil:
 		if !hostPort(l.HTTP.Address) {
-			add("listen.http.address: must be host:port, as in :8080 or 127.0.0.1:8080")
+			ps.addf("listen.http.address: must be host:port, as in :8080 or 127.0.0.1:8080")
 		}
 		if l.HTTP.ShutdownTimeout <= 0 {
-			add("listen.http.shutdownTimeout: must be a positive duration")
+			ps.addf("listen.http.shutdownTimeout: must be a positive duration")
 		}
 	}
+	return ps
+}
 
-	a := c.Authentication
+func validateAuthentication(a Authentication, l Listen) []string {
+	var ps problems
 	switch n := countSet(a.None != nil, a.Google != nil, a.OIDC != nil); {
 	case n > 1:
-		add("authentication: only one of none, google or oidc may be set")
+		ps.addf("authentication: only one of none, google or oidc may be set")
 	case n == 0:
-		add("authentication: one of none, google or oidc is required, as in none: {}")
+		ps.addf("authentication: one of none, google or oidc is required, as in none: {}")
 	case a.None != nil:
 		if l.HTTP != nil && !loopback(l.HTTP.Address) {
-			add("authentication.none: allowed only with listen.stdio or a loopback listen.http.address such as 127.0.0.1:8080, not %q", l.HTTP.Address)
+			ps.addf("authentication.none: allowed only with listen.stdio or a loopback listen.http.address such as 127.0.0.1:8080, not %q", l.HTTP.Address)
 		}
 	default:
 		name := "google"
@@ -65,86 +87,103 @@ func (c *Config) validate() error {
 			name = "oidc"
 		}
 		if l.HTTP == nil {
-			add("authentication.%s: requires listen.http", name)
+			ps.addf("authentication.%s: requires listen.http", name)
 		} else {
-			problems = append(problems, validatePublicURL(l.HTTP.PublicURL, l.HTTP.Address)...)
+			ps.add(validatePublicURL(l.HTTP.PublicURL, l.HTTP.Address)...)
 		}
 	}
-	if g := a.Google; g != nil {
-		if g.ClientID == "" {
-			add("authentication.google.clientID: required")
-		}
-		if len(g.AllowedDomains) == 0 {
-			add("authentication.google.allowedDomains: at least one domain is required")
-		}
-		problems = append(problems, validateDomains("authentication.google.allowedDomains", g.AllowedDomains)...)
-		if g.CacheTTL <= 0 || g.CacheTTL > MaxCacheTTL {
-			add("authentication.google.cacheTTL: must be a positive duration of at most %s", MaxCacheTTL)
-		}
-		problems = append(problems, validateTestEndpoint("authentication.google.tokeninfoURL", g.TokeninfoURL, DefaultTokeninfoURL)...)
-		problems = append(problems, validateTestEndpoint("authentication.google.discoveryURL", g.DiscoveryURL, DefaultGoogleDiscoveryURL)...)
+	if a.Google != nil {
+		ps.add(validateGoogle(a.Google)...)
 	}
-	if o := a.OIDC; o != nil {
-		problems = append(problems, validateEndpoint("authentication.oidc.issuer", o.Issuer)...)
-		if o.Audience == "" {
-			add("authentication.oidc.audience: required")
-		}
-		if len(o.AllowedDomains) == 0 {
-			add("authentication.oidc.allowedDomains: at least one domain is required")
-		}
-		problems = append(problems, validateDomains("authentication.oidc.allowedDomains", o.AllowedDomains)...)
-		if o.JWKSURL != "" {
-			problems = append(problems, validateEndpoint("authentication.oidc.jwksURL", o.JWKSURL)...)
-		}
+	if a.OIDC != nil {
+		ps.add(validateOIDC(a.OIDC)...)
 	}
+	return ps
+}
 
-	pluginTools, pluginProblems := validatePlugins(c.Plugins)
-	problems = append(problems, pluginProblems...)
+func validateGoogle(g *Google) []string {
+	var ps problems
+	if g.ClientID == "" {
+		ps.addf("authentication.google.clientID: required")
+	}
+	if len(g.AllowedDomains) == 0 {
+		ps.addf("authentication.google.allowedDomains: at least one domain is required")
+	}
+	ps.add(validateDomains("authentication.google.allowedDomains", g.AllowedDomains)...)
+	if g.CacheTTL <= 0 || g.CacheTTL > MaxCacheTTL {
+		ps.addf("authentication.google.cacheTTL: must be a positive duration of at most %s", MaxCacheTTL)
+	}
+	ps.add(validateTestEndpoint("authentication.google.tokeninfoURL", g.TokeninfoURL, DefaultTokeninfoURL)...)
+	ps.add(validateTestEndpoint("authentication.google.discoveryURL", g.DiscoveryURL, DefaultGoogleDiscoveryURL)...)
+	return ps
+}
 
-	if len(c.Authorization.Tools) > 0 && a.Google == nil && a.OIDC == nil {
-		add("authorization.tools: needs google or oidc authentication, which identify callers by email")
+func validateOIDC(o *OIDC) []string {
+	var ps problems
+	ps.add(validateEndpoint("authentication.oidc.issuer", o.Issuer)...)
+	if o.Audience == "" {
+		ps.addf("authentication.oidc.audience: required")
+	}
+	if len(o.AllowedDomains) == 0 {
+		ps.addf("authentication.oidc.allowedDomains: at least one domain is required")
+	}
+	ps.add(validateDomains("authentication.oidc.allowedDomains", o.AllowedDomains)...)
+	if o.JWKSURL != "" {
+		ps.add(validateEndpoint("authentication.oidc.jwksURL", o.JWKSURL)...)
+	}
+	return ps
+}
+
+func validateToolRules(rules map[string]ToolRule, a Authentication, pluginTools []tools.Tool) []string {
+	var ps problems
+	if len(rules) > 0 && a.Google == nil && a.OIDC == nil {
+		ps.addf("authorization.tools: needs google or oidc authentication, which identify callers by email")
 	}
 	known := append(tools.Tools(), pluginTools...)
-	for _, name := range slices.Sorted(maps.Keys(c.Authorization.Tools)) {
+	for _, name := range slices.Sorted(maps.Keys(rules)) {
 		p := "authorization.tools." + name
 		if !slices.Contains(known, tools.Tool(name)) {
 			why := "unknown tool"
 			if now, ok := renamedTool(name); ok {
 				why = name + " is now " + now
 			}
-			add("%s: %s (known: %s)", p, why, joinTools(known))
+			ps.addf("%s: %s (known: %s)", p, why, joinTools(known))
 			continue
 		}
-		rule := c.Authorization.Tools[name]
-		if len(rule.AllowedEmails) == 0 && len(rule.AllowedDomains) == 0 {
-			add("%s: list at least one of allowedEmails or allowedDomains", p)
-		}
-		for i, e := range rule.AllowedEmails {
-			local, domain, ok := strings.Cut(e, "@")
-			if !ok || local == "" || strings.ToLower(e) != e || !domainRE.MatchString(domain) {
-				add("%s.allowedEmails[%d]: must be a lowercase email address", p, i)
-			}
-		}
-		problems = append(problems, validateDomains(p+".allowedDomains", rule.AllowedDomains)...)
+		ps.add(validateToolRule(p, rules[name])...)
 	}
+	return ps
+}
 
-	r := c.Authorization.Repositories
+func validateToolRule(p string, rule ToolRule) []string {
+	var ps problems
+	if len(rule.AllowedEmails) == 0 && len(rule.AllowedDomains) == 0 {
+		ps.addf("%s: list at least one of allowedEmails or allowedDomains", p)
+	}
+	for i, e := range rule.AllowedEmails {
+		local, domain, ok := strings.Cut(e, "@")
+		if !ok || local == "" || strings.ToLower(e) != e || !domainRE.MatchString(domain) {
+			ps.addf("%s.allowedEmails[%d]: must be a lowercase email address", p, i)
+		}
+	}
+	ps.add(validateDomains(p+".allowedDomains", rule.AllowedDomains)...)
+	return ps
+}
+
+func validateRepositories(r Repositories, a Authentication) []string {
+	var ps problems
 	switch n := countSet(r.None != nil, r.GitHub != nil); {
 	case n > 1:
-		add("authorization.repositories: only one of none or github may be set")
+		ps.addf("authorization.repositories: only one of none or github may be set")
 	case n == 0 && a.None == nil:
-		add("authorization.repositories: required with google or oidc authentication, as in none: {} or github: {...}")
+		ps.addf("authorization.repositories: required with google or oidc authentication, as in none: {} or github: {...}")
 	case r.GitHub != nil:
 		if a.Google == nil && a.OIDC == nil {
-			add("authorization.repositories.github: needs google or oidc authentication, which identify callers by email")
+			ps.addf("authorization.repositories.github: needs google or oidc authentication, which identify callers by email")
 		}
-		problems = append(problems, validateGitHub("authorization.repositories.github", r.GitHub)...)
+		ps.add(validateGitHub("authorization.repositories.github", r.GitHub)...)
 	}
-
-	if len(problems) == 0 {
-		return nil
-	}
-	return fmt.Errorf("%w:\n%s", errInvalid, strings.Join(problems, "\n"))
+	return ps
 }
 
 var (
@@ -153,10 +192,7 @@ var (
 )
 
 func validatePlugins(plugins []Plugin) ([]tools.Tool, []string) {
-	var problems []string
-	add := func(format string, args ...any) {
-		problems = append(problems, fmt.Sprintf(format, args...))
-	}
+	var ps problems
 	seenPlugins := make(map[string]bool, len(plugins))
 	seenTools := map[string]bool{}
 	var declared []tools.Tool
@@ -164,39 +200,39 @@ func validatePlugins(plugins []Plugin) ([]tools.Tool, []string) {
 		p := fmt.Sprintf("plugins[%d]", i)
 		switch {
 		case pl.Name == "":
-			add("%s.name: required", p)
+			ps.addf("%s.name: required", p)
 		case !pluginNameRE.MatchString(pl.Name):
-			add("%s.name: must match ^[a-z0-9][a-z0-9_-]{0,63}$", p)
+			ps.addf("%s.name: must match ^[a-z0-9][a-z0-9_-]{0,63}$", p)
 		case seenPlugins[pl.Name]:
-			add("%s.name: %s is listed twice", p, pl.Name)
+			ps.addf("%s.name: %s is listed twice", p, pl.Name)
 		default:
 			seenPlugins[pl.Name] = true
 		}
 
 		if err := CheckPluginEndpoint(pl.Endpoint); err != nil {
-			add("%s.endpoint: %v", p, err)
+			ps.addf("%s.endpoint: %v", p, err)
 		}
 
 		if len(pl.Tools) == 0 {
-			add("%s.tools: at least one tool is required", p)
+			ps.addf("%s.tools: at least one tool is required", p)
 			continue
 		}
 		for j, name := range pl.Tools {
 			tp := fmt.Sprintf("%s.tools[%d]", p, j)
 			switch {
 			case !pluginToolRE.MatchString(name):
-				add("%s: must match ^[a-z][a-z0-9_]{0,63}$", tp)
+				ps.addf("%s: must match ^[a-z][a-z0-9_]{0,63}$", tp)
 			case tools.IsReserved(tools.Tool(name)):
-				add("%s: %s is a reserved tool name", tp, name)
+				ps.addf("%s: %s is a reserved tool name", tp, name)
 			case seenTools[name]:
-				add("%s: %s is listed twice", tp, name)
+				ps.addf("%s: %s is listed twice", tp, name)
 			default:
 				seenTools[name] = true
 				declared = append(declared, tools.Tool(name))
 			}
 		}
 	}
-	return declared, problems
+	return declared, ps
 }
 
 // CheckPluginEndpoint is CheckEndpoint for a plugin's base URL, which also
@@ -219,109 +255,121 @@ var orgRE = regexp.MustCompile(`^[a-z0-9](-?[a-z0-9])*$`)
 var googleKMSKeyVersionRE = regexp.MustCompile(`^projects/[a-zA-Z0-9][a-zA-Z0-9_.:-]*/locations/[a-z0-9-]+/keyRings/[a-zA-Z0-9_-]+/cryptoKeys/[a-zA-Z0-9_-]+/cryptoKeyVersions/[1-9][0-9]*$`)
 
 func validateGitHub(p string, g *GitHub) []string {
-	var problems []string
-	add := func(format string, args ...any) {
-		problems = append(problems, fmt.Sprintf(format, args...))
-	}
-	if len(g.Orgs) == 0 {
-		add("%s.orgs: at least one organization is required", p)
-	}
-	for i, org := range g.Orgs {
-		switch {
-		case len(org) > 39 || !orgRE.MatchString(org):
-			add("%s.orgs[%d]: must be a lowercase GitHub organization name such as example-org", p, i)
-		case slices.Index(g.Orgs, org) < i:
-			add("%s.orgs[%d]: %s is listed twice", p, i, org)
-		}
-	}
+	var ps problems
+	ps.add(validateOrgs(p, g.Orgs)...)
 	switch n := countSet(g.App != nil, g.Token != nil); {
 	case n == 0:
-		add("%s: one of app or token is required", p)
+		ps.addf("%s: one of app or token is required", p)
 	case n > 1:
-		add("%s: only one of app or token may be set", p)
+		ps.addf("%s: only one of app or token may be set", p)
 	}
 	if g.App != nil {
-		if g.App.ID <= 0 {
-			add("%s.app.id: must be the GitHub App's numeric ID", p)
-		}
-		switch n := countSet(g.App.PrivateKey != nil, g.App.GoogleKMSKeyVersion != ""); {
-		case n == 0:
-			add("%s.app: one of privateKey or googleKMSKeyVersion is required", p)
-		case n > 1:
-			add("%s.app: only one of privateKey or googleKMSKeyVersion may be set", p)
-		}
-		if g.App.PrivateKey != nil {
-			problems = append(problems, validateSecret(p+".app.privateKey", *g.App.PrivateKey)...)
-		}
-		if v := g.App.GoogleKMSKeyVersion; v != "" && !googleKMSKeyVersionRE.MatchString(v) {
-			add("%s.app.googleKMSKeyVersion: must be a Cloud KMS resource name with a numeric cryptoKeyVersions segment", p)
-		}
+		ps.add(validateGitHubApp(p+".app", g.App)...)
 	}
 	if g.Token != nil {
-		problems = append(problems, validateSecret(p+".token", *g.Token)...)
+		ps.add(validateSecret(p+".token", *g.Token)...)
 	}
-	problems = append(problems, validateEndpoint(p+".apiURL", g.APIURL)...)
+	ps.add(validateEndpoint(p+".apiURL", g.APIURL)...)
 	if g.Refresh < MinRefresh || g.Refresh > MaxRefresh {
-		add("%s.refresh: must be between %s and %s", p, MinRefresh, MaxRefresh)
+		ps.addf("%s.refresh: must be between %s and %s", p, MinRefresh, MaxRefresh)
 	}
 	switch {
 	case g.MaxStale <= 0 || g.MaxStale > MaxMaxStale:
-		add("%s.maxStale: must be a positive duration of at most %s", p, MaxMaxStale)
+		ps.addf("%s.maxStale: must be a positive duration of at most %s", p, MaxMaxStale)
 	case g.MaxStale < 2*g.Refresh:
-		add("%s.maxStale: must be at least twice refresh (%s), so that one failed refresh does not hide every repository", p, g.Refresh)
+		ps.addf("%s.maxStale: must be at least twice refresh (%s), so that one failed refresh does not hide every repository", p, g.Refresh)
 	}
 	if g.IdentityTTL <= 0 || g.IdentityTTL > MaxIdentityTTL {
-		add("%s.identityTTL: must be a positive duration of at most %s", p, MaxIdentityTTL)
+		ps.addf("%s.identityTTL: must be a positive duration of at most %s", p, MaxIdentityTTL)
 	}
-	switch id, n := g.Identity, countSet(g.Identity.File != nil, g.Identity.Link != nil); {
+	ps.add(validateIdentity(p+".identity", g.Identity)...)
+	return ps
+}
+
+func validateOrgs(p string, orgs []string) []string {
+	var ps problems
+	if len(orgs) == 0 {
+		ps.addf("%s.orgs: at least one organization is required", p)
+	}
+	for i, org := range orgs {
+		switch {
+		case len(org) > 39 || !orgRE.MatchString(org):
+			ps.addf("%s.orgs[%d]: must be a lowercase GitHub organization name such as example-org", p, i)
+		case slices.Index(orgs, org) < i:
+			ps.addf("%s.orgs[%d]: %s is listed twice", p, i, org)
+		}
+	}
+	return ps
+}
+
+func validateGitHubApp(p string, app *GitHubApp) []string {
+	var ps problems
+	if app.ID <= 0 {
+		ps.addf("%s.id: must be the GitHub App's numeric ID", p)
+	}
+	switch n := countSet(app.PrivateKey != nil, app.GoogleKMSKeyVersion != ""); {
 	case n == 0:
-		add("%s.identity: one of file or link is required, as in file: {path: /etc/zoekt-mcp-server/github-users.yaml}", p)
+		ps.addf("%s: one of privateKey or googleKMSKeyVersion is required", p)
 	case n > 1:
-		add("%s.identity: only one of file or link may be set", p)
+		ps.addf("%s: only one of privateKey or googleKMSKeyVersion may be set", p)
+	}
+	if app.PrivateKey != nil {
+		ps.add(validateSecret(p+".privateKey", *app.PrivateKey)...)
+	}
+	if v := app.GoogleKMSKeyVersion; v != "" && !googleKMSKeyVersionRE.MatchString(v) {
+		ps.addf("%s.googleKMSKeyVersion: must be a Cloud KMS resource name with a numeric cryptoKeyVersions segment", p)
+	}
+	return ps
+}
+
+func validateIdentity(p string, id GitHubIdentity) []string {
+	var ps problems
+	switch n := countSet(id.File != nil, id.Link != nil); {
+	case n == 0:
+		ps.addf("%s: one of file or link is required, as in file: {path: /etc/zoekt-mcp-server/github-users.yaml}", p)
+	case n > 1:
+		ps.addf("%s: only one of file or link may be set", p)
 	default:
 		if id.File != nil && id.File.Path == "" {
-			add("%s.identity.file.path: required", p)
+			ps.addf("%s.file.path: required", p)
 		}
 		if id.Link != nil {
-			problems = append(problems, validateLink(p+".identity.link", id.Link)...)
+			ps.add(validateLink(p+".link", id.Link)...)
 		}
 	}
-	return problems
+	return ps
 }
 
 func validateLink(p string, l *IdentityLink) []string {
-	var problems []string
-	add := func(format string, args ...any) {
-		problems = append(problems, fmt.Sprintf(format, args...))
-	}
+	var ps problems
 	if l.OIDC.ClientID == "" {
-		add("%s.oidc.clientID: required", p)
+		ps.addf("%s.oidc.clientID: required", p)
 	}
-	problems = append(problems, validateSecret(p+".oidc.clientSecret", l.OIDC.ClientSecret)...)
+	ps.add(validateSecret(p+".oidc.clientSecret", l.OIDC.ClientSecret)...)
 	if l.GitHub.ClientID == "" {
-		add("%s.github.clientID: required", p)
+		ps.addf("%s.github.clientID: required", p)
 	}
-	problems = append(problems, validateSecret(p+".github.clientSecret", l.GitHub.ClientSecret)...)
-	problems = append(problems, validateEndpoint(p+".github.webURL", l.GitHub.WebURL)...)
+	ps.add(validateSecret(p+".github.clientSecret", l.GitHub.ClientSecret)...)
+	ps.add(validateEndpoint(p+".github.webURL", l.GitHub.WebURL)...)
 	switch st := l.Store; {
 	case st.File == nil && st.GCS == nil:
-		add("%s.store: one of file or gcs is required, as in gcs: {bucket: zoekt-mcp-links}", p)
+		ps.addf("%s.store: one of file or gcs is required, as in gcs: {bucket: zoekt-mcp-links}", p)
 	case st.File != nil && st.GCS != nil:
-		add("%s.store: only one of file or gcs may be set", p)
+		ps.addf("%s.store: only one of file or gcs may be set", p)
 	case st.File != nil:
 		if st.File.Path == "" {
-			add("%s.store.file.path: required", p)
+			ps.addf("%s.store.file.path: required", p)
 		}
 	default:
 		if !bucketName(st.GCS.Bucket) {
-			add("%s.store.gcs.bucket: must be a Cloud Storage bucket name: lowercase letters, digits, dashes, underscores and dots, 3 to 63 characters between dots, starting and ending with a letter or digit, not an IP address, and without goog", p)
+			ps.addf("%s.store.gcs.bucket: must be a Cloud Storage bucket name: lowercase letters, digits, dashes, underscores and dots, 3 to 63 characters between dots, starting and ending with a letter or digit, not an IP address, and without goog", p)
 		}
 		if !objectName(st.GCS.Object) {
-			add("%s.store.gcs.object: must be a Cloud Storage object name: 1 to 1024 bytes of UTF-8 without control characters, other than . or .. or a name under .well-known/acme-challenge/", p)
+			ps.addf("%s.store.gcs.object: must be a Cloud Storage object name: 1 to 1024 bytes of UTF-8 without control characters, other than . or .. or a name under .well-known/acme-challenge/", p)
 		}
-		problems = append(problems, validateTestEndpoint(p+".store.gcs.endpoint", st.GCS.Endpoint, DefaultGCSEndpoint)...)
+		ps.add(validateTestEndpoint(p+".store.gcs.endpoint", st.GCS.Endpoint, DefaultGCSEndpoint)...)
 	}
-	return problems
+	return ps
 }
 
 const maxBucketLabel = 63
