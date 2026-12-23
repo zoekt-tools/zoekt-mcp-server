@@ -185,8 +185,9 @@ const (
 	DefaultShutdownTimeout = 15 * time.Second
 	DefaultCacheTTL        = 5 * time.Minute
 	// MaxCacheTTL bounds how long a revoked Google token stays accepted.
-	MaxCacheTTL               = 5 * time.Minute
-	DefaultTokeninfoURL       = "https://oauth2.googleapis.com/tokeninfo" //nolint:gosec // A public endpoint, not a credential.
+	MaxCacheTTL = 5 * time.Minute
+	//nolint:gosec // A public endpoint, not a credential.
+	DefaultTokeninfoURL       = "https://oauth2.googleapis.com/tokeninfo"
 	DefaultGoogleDiscoveryURL = "https://accounts.google.com/.well-known/openid-configuration"
 
 	DefaultGitHubAPIURL = "https://api.github.com"
@@ -225,6 +226,7 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read config: %w", err)
 	}
+
 	return Parse(b)
 }
 
@@ -232,25 +234,36 @@ func Load(path string) (*Config, error) {
 func Parse(b []byte) (*Config, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true)
+
 	var cfg Config
-	if err := dec.Decode(&cfg); err != nil {
+
+	err := dec.Decode(&cfg)
+	if err != nil {
 		if errors.Is(err, io.EOF) {
 			return nil, fmt.Errorf("parse config: %w", errEmptyDocument)
 		}
+
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
+
 	var extra any
-	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+
+	err = dec.Decode(&extra)
+	if !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("parse config: %w", errMultipleDocs)
 	}
+
 	cfg.applyDefaults()
-	if err := cfg.validate(); err != nil {
+
+	err = cfg.validate()
+	if err != nil {
 		return nil, err
 	}
 	// Only after validate, which must tell an omitted block from none: {}.
 	if cfg.Authentication.None != nil && cfg.Authorization.Repositories == (Repositories{}) {
 		cfg.Authorization.Repositories.None = &None{}
 	}
+
 	return &cfg, nil
 }
 
@@ -259,18 +272,22 @@ func (c *Config) applyDefaults() {
 		setDefault(&h.Address, DefaultHTTPAddress)
 		setDefault(&h.ShutdownTimeout, DefaultShutdownTimeout)
 	}
+
 	if g := c.Authentication.Google; g != nil {
 		setDefault(&g.CacheTTL, DefaultCacheTTL)
 		setDefault(&g.TokeninfoURL, DefaultTokeninfoURL)
 		setDefault(&g.DiscoveryURL, DefaultGoogleDiscoveryURL)
 	}
+
 	if g := c.Authorization.Repositories.GitHub; g != nil {
 		setDefault(&g.APIURL, DefaultGitHubAPIURL)
 		setDefault(&g.Refresh, DefaultRefresh)
 		setDefault(&g.MaxStale, DefaultMaxStale)
 		setDefault(&g.IdentityTTL, DefaultIdentityTTL)
+
 		if l := g.Identity.Link; l != nil {
 			setDefault(&l.GitHub.WebURL, DefaultGitHubWebURL)
+
 			if gcs := l.Store.GCS; gcs != nil {
 				setDefault(&gcs.Object, DefaultLinkObject)
 				setDefault(&gcs.Endpoint, DefaultGCSEndpoint)
@@ -307,6 +324,7 @@ func (r SecretRef) String() string {
 // Load reads a secret from its configured file or environment variable.
 func (r SecretRef) Load() ([]byte, error) {
 	var v []byte
+
 	switch {
 	case r.File != "" && r.Env != "":
 		return nil, fmt.Errorf("secret reference: %w", errSecretBoth)
@@ -315,19 +333,23 @@ func (r SecretRef) Load() ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read secret %s: %w", r, err)
 		}
+
 		v = b
 	case r.Env != "":
 		s, ok := os.LookupEnv(r.Env)
 		if !ok {
 			return nil, fmt.Errorf("read secret %s: %w", r, errSecretUnset)
 		}
+
 		v = []byte(s)
 	default:
 		return nil, fmt.Errorf("secret reference: %w", errSecretNone)
 	}
+
 	v = bytes.TrimRight(v, "\r\n")
 	if len(bytes.TrimSpace(v)) == 0 {
 		return nil, fmt.Errorf("read secret %s: %w", r, errSecretEmpty)
 	}
+
 	return v, nil
 }

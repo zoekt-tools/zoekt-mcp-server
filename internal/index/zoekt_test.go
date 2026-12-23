@@ -14,17 +14,21 @@ import (
 
 func realIndex(t *testing.T) *index.Client {
 	t.Helper()
+
 	addr := os.Getenv("ZOEKT_ADDR")
 	if addr == "" {
 		t.Skip("ZOEKT_ADDR is not set")
 	}
+
 	conn, err := grpc.NewClient(addr,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(64<<20)))
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() { _ = conn.Close() })
+
 	return index.New(conn)
 }
 
@@ -35,6 +39,7 @@ func reposOf(h index.Hits) []string {
 			repos = append(repos, f.Repo)
 		}
 	}
+
 	return repos
 }
 
@@ -42,19 +47,23 @@ func TestRealZoektKeepsEveryQueryInScope(t *testing.T) {
 	t.Parallel()
 	c := realIndex(t)
 	ctx := t.Context()
+
 	all, err := c.View(index.All()).Repos(ctx, "")
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if len(all) < 2 {
 		t.Skipf("the index has %d repositories; the test needs two", len(all))
 	}
+
 	inside, outside := all[0].Name, all[1].Name
 
 	unrestricted, err := c.View(index.All()).Search(ctx, keyword(t, "func OR package OR import"), index.Want{Files: 200})
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if got := reposOf(unrestricted); len(got) < 2 {
 		t.Fatalf("control: an unrestricted search found only %v", got)
 	}
@@ -69,6 +78,7 @@ func TestRealZoektKeepsEveryQueryInScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if len(both) != 2 || both[0].Name != min(inside, outside) || both[1].Name != max(inside, outside) {
 		t.Errorf("repos in a union of %s and %s: got %v", inside, outside, both)
 	}
@@ -79,6 +89,7 @@ func checkRealScope(t *testing.T, c *index.Client, scope index.Scope, inside, ou
 	ctx := t.Context()
 	view := c.View(scope)
 	seen := 0
+
 	for _, text := range []string{
 		"func OR package OR import",
 		"func OR repo:" + outside,
@@ -97,6 +108,7 @@ func checkRealScope(t *testing.T, c *index.Client, scope index.Scope, inside, ou
 		if err != nil {
 			t.Fatalf("search %q: %v", text, err)
 		}
+
 		seen += len(hits.Files)
 		for _, repo := range reposOf(hits) {
 			if repo != inside {
@@ -113,6 +125,7 @@ func checkRealScope(t *testing.T, c *index.Client, scope index.Scope, inside, ou
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if len(repos) != 1 || repos[0].Name != inside {
 		t.Errorf("repos in a scope of %s: got %v", inside, repos)
 	}
@@ -121,9 +134,12 @@ func checkRealScope(t *testing.T, c *index.Client, scope index.Scope, inside, ou
 	if err != nil || len(paths.Paths) == 0 {
 		t.Fatalf("paths of %s: %+v, %v", outside, paths, err)
 	}
-	if _, err := view.Read(ctx, outside, paths.Paths[0]); !errors.Is(err, index.ErrNotFound) {
+
+	_, err = view.Read(ctx, outside, paths.Paths[0])
+	if !errors.Is(err, index.ErrNotFound) {
 		t.Errorf("read of an existing file outside the scope: got %v, want ErrNotFound", err)
 	}
+
 	doc, err := c.View(index.Only(outside)).Read(ctx, outside, paths.Paths[0])
 	if err != nil || doc.Path != paths.Paths[0] || doc.Version == "" {
 		t.Errorf("read of %s %s inside its scope: %+v, %v", outside, paths.Paths[0], doc, err)
@@ -132,10 +148,12 @@ func checkRealScope(t *testing.T, c *index.Client, scope index.Scope, inside, ou
 
 func TestRealZoektDefaultBranchIsHEAD(t *testing.T) {
 	t.Parallel()
+
 	repos, err := realIndex(t).View(index.All()).Repos(t.Context(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	for _, r := range repos {
 		if !slices.ContainsFunc(r.Branches, func(b index.Branch) bool { return b.Name == "HEAD" }) {
 			t.Errorf("%s has branches %v; read_file and list_files read HEAD", r.Name, r.Branches)

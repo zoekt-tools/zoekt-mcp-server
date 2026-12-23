@@ -81,12 +81,20 @@ type Fault struct {
 
 // RateLimited is the primary rate limit as GitHub answers it.
 func RateLimited() Fault {
-	return Fault{Status: http.StatusForbidden, Header: http.Header{"X-Ratelimit-Remaining": {"0"}}, Body: `{"message":"API rate limit exceeded"}`}
+	return Fault{
+		Status: http.StatusForbidden,
+		Header: http.Header{"X-Ratelimit-Remaining": {"0"}},
+		Body:   `{"message":"API rate limit exceeded"}`,
+	}
 }
 
 // SecondaryRateLimited is GitHub's secondary rate limit.
 func SecondaryRateLimited() Fault {
-	return Fault{Status: http.StatusForbidden, Header: http.Header{"Retry-After": {"60"}}, Body: `{"message":"You have exceeded a secondary rate limit."}`}
+	return Fault{
+		Status: http.StatusForbidden,
+		Header: http.Header{"Retry-After": {"60"}},
+		Body:   `{"message":"You have exceeded a secondary rate limit."}`,
+	}
 }
 
 // Server serves test GitHub API and OAuth responses and records requests.
@@ -123,10 +131,12 @@ type installationToken struct {
 // Serve starts a fake that answers at most pageSize items per page.
 func Serve(tb testing.TB, pageSize int, orgs ...Org) *Server {
 	tb.Helper()
+
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		tb.Fatal(err)
 	}
+
 	s := &Server{
 		AppKey:     pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}),
 		key:        key,
@@ -140,6 +150,7 @@ func Serve(tb testing.TB, pageSize int, orgs ...Org) *Server {
 	ts := httptest.NewServer(s)
 	tb.Cleanup(ts.Close)
 	s.URL = ts.URL
+
 	return s
 }
 
@@ -147,6 +158,7 @@ func Serve(tb testing.TB, pageSize int, orgs ...Org) *Server {
 func (s *Server) SetOrgs(orgs ...Org) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	s.orgs = map[string]Org{}
 	for _, o := range orgs {
 		s.orgs[strings.ToLower(o.Login)] = o
@@ -158,10 +170,13 @@ func (s *Server) SetOrgs(orgs ...Org) {
 func (s *Server) Fail(prefix string, f Fault) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	if f.Status == 0 {
 		delete(s.faults, prefix)
+
 		return
 	}
+
 	s.faults[prefix] = f
 }
 
@@ -169,6 +184,7 @@ func (s *Server) Fail(prefix string, f Fault) {
 func (s *Server) SignIn(u User) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	s.signedIn = u
 }
 
@@ -176,6 +192,7 @@ func (s *Server) SignIn(u User) {
 func (s *Server) UserTokens() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	return len(s.userTokens)
 }
 
@@ -183,6 +200,7 @@ func (s *Server) UserTokens() int {
 func (s *Server) Issued() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	return append([]string(nil), s.issued...)
 }
 
@@ -190,16 +208,19 @@ func (s *Server) Issued() []string {
 func (s *Server) Requests() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	return append([]string(nil), s.requests...)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	s.requests = append(s.requests, r.Method+" "+r.URL.RequestURI())
 	if s.serveFault(w, r) {
 		return
 	}
+
 	switch r.URL.Path {
 	case "/login/oauth/authorize":
 		s.authorizeUser(w, r)
@@ -216,17 +237,21 @@ func (s *Server) serveFault(w http.ResponseWriter, r *http.Request) bool {
 			maps.Copy(w.Header(), f.Header)
 			w.WriteHeader(f.Status)
 			_, _ = w.Write([]byte(f.Body))
+
 			return true
 		}
 	}
+
 	return false
 }
 
 func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("X-Github-Api-Version") == "" {
 		fail(w, http.StatusBadRequest, "X-GitHub-Api-Version is required")
+
 		return
 	}
+
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	switch {
 	case r.Method == http.MethodGet:
@@ -263,11 +288,13 @@ func matchPath(parts []string, pattern ...string) bool {
 	if len(parts) != len(pattern) {
 		return false
 	}
+
 	for i, p := range pattern {
 		if p != "*" && p != parts[i] {
 			return false
 		}
 	}
+
 	return true
 }
 
@@ -275,8 +302,10 @@ func (s *Server) installationRepositories(w http.ResponseWriter, r *http.Request
 	org, ok := s.installationOrg(r)
 	if !ok {
 		fail(w, http.StatusUnauthorized, "Bad credentials")
+
 		return
 	}
+
 	repos := s.repos(org)
 	if page, ok := s.page(w, r, len(repos)); ok {
 		writeJSON(w, map[string]any{"total_count": len(repos), "repositories": repos[page.lo:page.hi]})
@@ -285,11 +314,14 @@ func (s *Server) installationRepositories(w http.ResponseWriter, r *http.Request
 
 func (s *Server) user(w http.ResponseWriter, r *http.Request) {
 	raw, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+
 	u, ok := s.userTokens[raw]
 	if !ok {
 		fail(w, http.StatusUnauthorized, "Bad credentials")
+
 		return
 	}
+
 	writeJSON(w, map[string]any{"id": u.ID, "login": u.Login, "type": "User"})
 }
 
@@ -298,21 +330,37 @@ func (s *Server) appJWT(r *http.Request) bool {
 	if !ok {
 		return false
 	}
+
 	var claims jwt.RegisteredClaims
-	_, err := jwt.ParseWithClaims(raw, &claims, func(*jwt.Token) (any, error) { return &s.key.PublicKey, nil },
-		jwt.WithValidMethods([]string{"RS256"}), jwt.WithIssuer(strconv.Itoa(AppID)), jwt.WithExpirationRequired(), jwt.WithIssuedAt())
+
+	_, err := jwt.ParseWithClaims(
+		raw,
+		&claims,
+		func(*jwt.Token) (any, error) { return &s.key.PublicKey, nil },
+		jwt.WithValidMethods(
+			[]string{"RS256"},
+		),
+		jwt.WithIssuer(strconv.Itoa(AppID)),
+		jwt.WithExpirationRequired(),
+		jwt.WithIssuedAt(),
+	)
+
 	return err == nil && claims.ExpiresAt.Sub(claims.IssuedAt.Time) <= 10*time.Minute
 }
 
 func (s *Server) installation(w http.ResponseWriter, r *http.Request, org string) {
 	if !s.appJWT(r) {
 		fail(w, http.StatusUnauthorized, "A JSON web token could not be decoded")
+
 		return
 	}
+
 	if _, ok := s.orgs[strings.ToLower(org)]; !ok {
 		fail(w, http.StatusNotFound, "Not Found")
+
 		return
 	}
+
 	writeJSON(w, map[string]any{"id": installationID(org)})
 }
 
@@ -321,26 +369,33 @@ func installationID(org string) int64 {
 	for _, c := range strings.ToLower(org) {
 		id = id*31 + int64(c)
 	}
+
 	return id & 0xffffff
 }
 
 func (s *Server) accessToken(w http.ResponseWriter, r *http.Request, id string) {
 	if !s.appJWT(r) {
 		fail(w, http.StatusUnauthorized, "A JSON web token could not be decoded")
+
 		return
 	}
+
 	for org := range s.orgs {
 		if strconv.FormatInt(installationID(org), 10) != id {
 			continue
 		}
+
 		token := "ghs_" + randomHex(12)
 		expires := time.Now().Add(time.Hour)
 		s.tokens[token] = installationToken{org: org, expires: expires}
+
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
 		encodeJSON(w, map[string]any{"token": token, "expires_at": expires.UTC().Format(time.RFC3339)})
+
 		return
 	}
+
 	fail(w, http.StatusNotFound, "Not Found")
 }
 
@@ -348,6 +403,7 @@ func (s *Server) accessToken(w http.ResponseWriter, r *http.Request, id string) 
 func (s *Server) installationOrg(r *http.Request) (string, bool) {
 	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	t, found := s.tokens[raw]
+
 	return t.org, ok && found && time.Now().Before(t.expires)
 }
 
@@ -357,12 +413,15 @@ func (s *Server) authorized(r *http.Request, org string) bool {
 	if r.Header.Get("Authorization") == "Bearer "+Token {
 		return true
 	}
+
 	o, ok := s.installationOrg(r)
+
 	return ok && strings.EqualFold(o, org)
 }
 
 func (s *Server) repos(org string) []map[string]any {
 	o := s.orgs[strings.ToLower(org)]
+
 	out := make([]map[string]any, len(o.Repos))
 	for i, repo := range o.Repos {
 		out[i] = map[string]any{
@@ -374,6 +433,7 @@ func (s *Server) repos(org string) []map[string]any {
 			"created_at": repo.Created.UTC().Format(time.RFC3339),
 		}
 	}
+
 	return out
 }
 
@@ -381,8 +441,10 @@ func (s *Server) org(w http.ResponseWriter, r *http.Request, login string, rest 
 	o, ok := s.orgs[strings.ToLower(login)]
 	if !ok || !s.authorized(r, login) {
 		fail(w, http.StatusNotFound, "Not Found")
+
 		return
 	}
+
 	switch {
 	case len(rest) == 0:
 		body := map[string]any{"login": o.Login, "id": 1}
@@ -393,6 +455,7 @@ func (s *Server) org(w http.ResponseWriter, r *http.Request, login string, rest 
 		default:
 			body["default_repository_permission"] = o.Base
 		}
+
 		writeJSON(w, body)
 	case len(rest) == 1 && rest[0] == "repos":
 		repos := s.repos(login)
@@ -404,6 +467,7 @@ func (s *Server) org(w http.ResponseWriter, r *http.Request, login string, rest 
 		for i, u := range o.Members {
 			users[i] = map[string]any{"id": u.ID, "login": u.Login}
 		}
+
 		if page, ok := s.page(w, r, len(users)); ok {
 			writeJSON(w, users[page.lo:page.hi])
 		}
@@ -416,16 +480,21 @@ func (s *Server) collaborators(w http.ResponseWriter, r *http.Request, owner, na
 	o, ok := s.orgs[strings.ToLower(owner)]
 	if !ok || !s.authorized(r, owner) {
 		fail(w, http.StatusNotFound, "Not Found")
+
 		return
 	}
+
 	if r.URL.Query().Get("affiliation") != "all" {
 		fail(w, http.StatusUnprocessableEntity, "this fake answers only affiliation=all")
+
 		return
 	}
+
 	for _, repo := range o.Repos {
 		if !strings.EqualFold(repo.Name, name) {
 			continue
 		}
+
 		users := make([]map[string]any, len(repo.Collaborators))
 		for i, c := range repo.Collaborators {
 			users[i] = map[string]any{
@@ -433,11 +502,14 @@ func (s *Server) collaborators(w http.ResponseWriter, r *http.Request, owner, na
 				"permissions": map[string]bool{"pull": c.Pull, "triage": false, "push": false, "maintain": false, "admin": false},
 			}
 		}
+
 		if page, ok := s.page(w, r, len(users)); ok {
 			writeJSON(w, users[page.lo:page.hi])
 		}
+
 		return
 	}
+
 	fail(w, http.StatusNotFound, "Not Found")
 }
 
@@ -448,31 +520,41 @@ type span struct{ lo, hi int }
 func (s *Server) page(w http.ResponseWriter, r *http.Request, n int) (span, bool) {
 	q := r.URL.Query()
 	per := 30
+
 	if v := q.Get("per_page"); v != "" {
 		p, err := strconv.Atoi(v)
 		if err != nil || p < 1 || p > 100 {
 			fail(w, http.StatusUnprocessableEntity, "per_page must be 1 to 100")
+
 			return span{}, false
 		}
+
 		per = p
 	}
+
 	per = min(per, s.pageSize)
 	page := 1
+
 	if v := q.Get("page"); v != "" {
 		p, err := strconv.Atoi(v)
 		if err != nil || p < 1 {
 			fail(w, http.StatusUnprocessableEntity, "page must be positive")
+
 			return span{}, false
 		}
+
 		page = p
 	}
+
 	lo, hi := min((page-1)*per, n), min(page*per, n)
 	if hi < n {
 		next := url.URL{Scheme: "http", Host: r.Host, Path: r.URL.Path}
+
 		q.Set("page", strconv.Itoa(page+1))
 		next.RawQuery = q.Encode()
 		w.Header().Set("Link", fmt.Sprintf(`<%s>; rel="next", <%s>; rel="first"`, next.String(), r.URL.Path))
 	}
+
 	return span{lo, hi}, true
 }
 
@@ -482,7 +564,8 @@ func writeJSON(w http.ResponseWriter, v any) {
 }
 
 func encodeJSON(w http.ResponseWriter, v any) {
-	if err := json.NewEncoder(w).Encode(v); err != nil {
+	err := json.NewEncoder(w).Encode(v)
+	if err != nil {
 		panic(http.ErrAbortHandler)
 	}
 }
@@ -495,17 +578,26 @@ func fail(w http.ResponseWriter, status int, msg string) {
 
 func (s *Server) authorizeUser(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+
 	redirect, err := url.Parse(q.Get("redirect_uri"))
 	switch {
 	case r.Method != http.MethodGet || q.Get("client_id") != ClientID || err != nil || !redirect.IsAbs():
 		http.Error(w, "unknown client or redirect_uri", http.StatusBadRequest)
+
 		return
 	case q.Get("state") == "" || q.Get("code_challenge") == "" || q.Get("code_challenge_method") != "S256":
 		http.Error(w, "want a state and an S256 code_challenge", http.StatusBadRequest)
+
 		return
 	}
+
 	code := randomHex(10)
-	s.codes[code] = userCode{user: s.signedIn, redirectURI: q.Get("redirect_uri"), challenge: q.Get("code_challenge"), expires: time.Now().Add(10 * time.Minute)}
+	s.codes[code] = userCode{
+		user:        s.signedIn,
+		redirectURI: q.Get("redirect_uri"),
+		challenge:   q.Get("code_challenge"),
+		expires:     time.Now().Add(10 * time.Minute),
+	}
 	s.issued = append(s.issued, code)
 	back := redirect.Query()
 	back.Set("code", code)
@@ -519,14 +611,19 @@ func (s *Server) authorizeUser(w http.ResponseWriter, r *http.Request) {
 func (s *Server) userAccessToken(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost || r.ParseForm() != nil {
 		fail(w, http.StatusNotFound, "Not Found")
+
 		return
 	}
+
 	f := r.PostForm
 	code := f.Get("code")
 	c, ok := s.codes[code]
 	delete(s.codes, code)
+
 	sum := sha256.Sum256([]byte(f.Get("code_verifier")))
+
 	var problem string
+
 	switch {
 	case f.Get("client_id") != ClientID || f.Get("client_secret") != ClientSecret:
 		problem = "incorrect_client_credentials"
@@ -535,6 +632,7 @@ func (s *Server) userAccessToken(w http.ResponseWriter, r *http.Request) {
 	case base64.RawURLEncoding.EncodeToString(sum[:]) != c.challenge:
 		problem = "invalid_grant"
 	}
+
 	answer := map[string]any{"error": problem, "error_description": "the fake refused the exchange"}
 	if problem == "" {
 		access, refresh := "ghu_"+randomHex(18), "ghr_"+randomHex(30)
@@ -545,15 +643,19 @@ func (s *Server) userAccessToken(w http.ResponseWriter, r *http.Request) {
 			"refresh_token_expires_in": 15897600, "token_type": "bearer", "scope": "",
 		}
 	}
+
 	if !strings.Contains(r.Header.Get("Accept"), "application/json") {
 		form := url.Values{}
 		for k, v := range answer {
 			form.Set(k, fmt.Sprint(v))
 		}
+
 		w.Header().Set("Content-Type", "application/x-www-form-urlencoded")
 		_, _ = w.Write([]byte(form.Encode()))
+
 		return
 	}
+
 	writeJSON(w, answer)
 }
 
@@ -561,19 +663,27 @@ func (s *Server) revoke(w http.ResponseWriter, r *http.Request, clientID string)
 	id, secret, ok := r.BasicAuth()
 	if !ok || id != ClientID || secret != ClientSecret || clientID != ClientID {
 		fail(w, http.StatusNotFound, "Not Found")
+
 		return
 	}
+
 	var body struct {
 		AccessToken string `json:"access_token"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+
+	err := json.NewDecoder(r.Body).Decode(&body)
+	if err != nil {
 		fail(w, http.StatusUnprocessableEntity, "Invalid request")
+
 		return
 	}
+
 	if _, ok := s.userTokens[body.AccessToken]; !ok {
 		fail(w, http.StatusNotFound, "Not Found")
+
 		return
 	}
+
 	delete(s.userTokens, body.AccessToken)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -581,5 +691,6 @@ func (s *Server) revoke(w http.ResponseWriter, r *http.Request, clientID string)
 func randomHex(n int) string {
 	b := make([]byte, n)
 	_, _ = rand.Read(b)
+
 	return hex.EncodeToString(b)
 }

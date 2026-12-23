@@ -30,9 +30,12 @@ func main() {
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		_, _ = fmt.Fprint(stderr, usage)
+
 		return exitUsage
 	}
+
 	var output string
+
 	switch args[0] {
 	case "serve":
 		return serve(args[1:], stderr)
@@ -42,11 +45,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 		output = cli.Version() + "\n"
 	default:
 		_, _ = fmt.Fprintf(stderr, "unknown command %q\n\n%s", args[0], usage)
+
 		return exitUsage
 	}
-	if _, err := io.WriteString(stdout, output); err != nil {
+
+	_, err := io.WriteString(stdout, output)
+	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "write stdout: %v\n", err)
+
 		return 1
 	}
+
 	return 0
 }

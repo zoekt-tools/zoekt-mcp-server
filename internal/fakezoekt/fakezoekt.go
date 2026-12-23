@@ -41,6 +41,7 @@ type SearchRequest struct {
 func (s *Server) Searches() []SearchRequest {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	return append([]SearchRequest(nil), s.searches...)
 }
 
@@ -48,6 +49,7 @@ func (s *Server) Searches() []SearchRequest {
 func (s *Server) Lists() []query.Q {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	return append([]query.Q(nil), s.lists...)
 }
 
@@ -55,6 +57,7 @@ func (s *Server) Lists() []query.Q {
 func (s *Server) Requests() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	return len(s.searches) + len(s.lists)
 }
 
@@ -64,18 +67,23 @@ func (s *Server) Search(_ context.Context, req *webserverv1.SearchRequest) (*web
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
+
 	opts := zoekt.SearchOptionsFromProto(req.GetOpts())
+
 	s.mu.Lock()
 	s.searches = append(s.searches, SearchRequest{Query: q, Opts: opts})
 	answer := s.OnSearch
 	s.mu.Unlock()
+
 	if answer == nil {
 		return (&zoekt.SearchResult{}).ToProto(), nil
 	}
+
 	res, err := answer(q, opts)
 	if err != nil {
 		return nil, err
 	}
+
 	return res.ToProto(), nil
 }
 
@@ -85,27 +93,34 @@ func (s *Server) List(_ context.Context, req *webserverv1.ListRequest) (*webserv
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
+
 	s.mu.Lock()
 	s.lists = append(s.lists, q)
 	answer := s.OnList
 	s.mu.Unlock()
+
 	if answer == nil {
 		return (&zoekt.RepoList{}).ToProto(), nil
 	}
+
 	res, err := answer(q)
 	if err != nil {
 		return nil, err
 	}
+
 	return res.ToProto(), nil
 }
 
 // Dial connects to the in-memory test server and registers connection cleanup.
 func Dial(tb testing.TB, s *Server) *grpc.ClientConn {
 	tb.Helper()
+
 	lis := bufconn.Listen(1 << 20)
 	gs := grpc.NewServer()
+
 	webserverv1.RegisterWebserverServiceServer(gs, s)
 	go func() { _ = gs.Serve(lis) }()
+
 	tb.Cleanup(gs.Stop)
 
 	conn, err := grpc.NewClient("passthrough:///fakezoekt",
@@ -114,6 +129,8 @@ func Dial(tb testing.TB, s *Server) *grpc.ClientConn {
 	if err != nil {
 		tb.Fatal(err)
 	}
+
 	tb.Cleanup(func() { _ = conn.Close() })
+
 	return conn
 }

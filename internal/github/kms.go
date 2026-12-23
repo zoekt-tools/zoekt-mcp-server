@@ -37,11 +37,14 @@ func googleKMSSigner(ctx context.Context, version string) (appSigner, error) {
 		Timeout:       kmsTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	})
+
 	hc, err := google.DefaultClient(tokenCtx, kmsScope)
 	if err != nil {
 		return nil, fmt.Errorf("github app Cloud KMS credentials: %w", err)
 	}
+
 	key := googleKMSKey{hc: hc, version: version}
+
 	return key.sign, nil
 }
 
@@ -53,36 +56,48 @@ func (k googleKMSKey) sign(ctx context.Context, digest [sha256.Size]byte) ([]byt
 		Digest:       map[string][]byte{"sha256": digest[:]},
 		DigestCRC32C: crc32c(digest[:]),
 	}
+
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("encode Cloud KMS signing request: %w", err)
 	}
+
 	endpoint := "https://cloudkms.googleapis.com/v1/" + k.version + ":asymmetricSign"
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("request Cloud KMS signature: %w", err)
 	}
+
 	req.Header.Set("Content-Type", "application/json")
+
 	resp, err := k.hc.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("request Cloud KMS signature: %w", err)
 	}
+
 	defer func() { _ = resp.Body.Close() }()
+
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("sign with Cloud KMS: %w: HTTP %d", errUnexpectedResponse, resp.StatusCode)
 	}
+
 	var signed struct {
 		Signature            []byte  `json:"signature"`
 		SignatureCRC32C      *uint32 `json:"signatureCrc32c,string"`
 		VerifiedDigestCRC32C bool    `json:"verifiedDigestCrc32c"`
 		Name                 string  `json:"name"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxKMSReplyBytes)).Decode(&signed); err != nil {
+
+	err = json.NewDecoder(io.LimitReader(resp.Body, maxKMSReplyBytes)).Decode(&signed)
+	if err != nil {
 		return nil, fmt.Errorf("decode Cloud KMS signing response: %w", err)
 	}
+
 	if signed.Name != k.version || !signed.VerifiedDigestCRC32C || len(signed.Signature) == 0 ||
 		signed.SignatureCRC32C == nil || *signed.SignatureCRC32C != crc32c(signed.Signature) {
 		return nil, fmt.Errorf("verify Cloud KMS signing response: %w", errIntegrity)
 	}
+
 	return signed.Signature, nil
 }

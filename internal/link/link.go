@@ -64,10 +64,12 @@ type Link struct {
 func New(publicURL string, p *authn.Provider, gh *github.UserAuth, store Store, logger *slog.Logger) *Link {
 	origin := strings.TrimSuffix(publicURL, "/")
 	secure := strings.HasPrefix(origin, "https://")
+
 	name, path := cookieName, startPath
 	if secure {
 		name, path = hostPrefix+cookieName, "/"
 	}
+
 	return &Link{
 		cookieName: name,
 		cookiePath: path,
@@ -97,6 +99,7 @@ func (l *Link) User(ctx context.Context, c tools.Caller) (github.UserID, error) 
 	case !ok:
 		return 0, github.ErrUnlinked
 	}
+
 	return b.GitHubID, nil
 }
 
@@ -157,7 +160,8 @@ func (f failure) details() (int, string, string) {
 	case failGitHub:
 		return http.StatusBadGateway, "github authorization failed", "Authorizing GitHub did not work."
 	case failTaken:
-		return http.StatusConflict, "github account taken", "This GitHub account is already linked to someone else. Ask the operator of this server for help."
+		return http.StatusConflict, "github account taken",
+			"This GitHub account is already linked to someone else. Ask the operator of this server for help."
 	case failStore:
 		return http.StatusInternalServerError, "store failed", "The link could not be saved."
 	case failBusy:
@@ -169,64 +173,87 @@ func (f failure) details() (int, string, string) {
 
 func (l *Link) begin(w http.ResponseWriter, r *http.Request) {
 	headers(w)
+
 	for _, id := range l.sessionIDs(r) {
 		l.take(id)
 	}
+
 	step := signingIn{state: random(), verifier: random(), nonce: random()}
+
 	target, err := l.provider.AuthCodeURL(r.Context(), l.oidcURI, step.state, step.nonce, challenge(step.verifier))
 	if err != nil {
 		l.fail(w, r, failProvider, err)
+
 		return
 	}
+
 	if !l.open(w, step) {
 		l.fail(w, r, failBusy, nil)
+
 		return
 	}
+
 	http.Redirect(w, r, target, http.StatusFound)
 }
 
 func (l *Link) signedIn(w http.ResponseWriter, r *http.Request) {
 	headers(w)
+
 	step, ok := callback[signingIn](l, r)
 	if !ok {
 		l.fail(w, r, failNoSession, nil)
+
 		return
 	}
+
 	code, refused := codeOf(r)
 	if refused {
 		l.fail(w, r, failRefused, nil)
+
 		return
 	}
+
 	caller, err := l.provider.Exchange(r.Context(), code, step.verifier, l.oidcURI, step.nonce)
 	if err != nil {
 		l.fail(w, r, failSignIn, err)
+
 		return
 	}
+
 	next := authorizing{state: random(), verifier: random(), caller: caller}
 	if !l.open(w, next) {
 		l.fail(w, r, failBusy, nil)
+
 		return
 	}
+
 	http.Redirect(w, r, l.github.AuthorizeURL(l.ghURI, next.state, challenge(next.verifier)), http.StatusFound)
 }
 
 func (l *Link) authorized(w http.ResponseWriter, r *http.Request) {
 	headers(w)
+
 	step, ok := callback[authorizing](l, r)
 	if !ok {
 		l.fail(w, r, failNoSession, nil)
+
 		return
 	}
+
 	code, refused := codeOf(r)
 	if refused {
 		l.fail(w, r, failRefused, nil)
+
 		return
 	}
+
 	account, err := l.github.Identify(r.Context(), code, step.verifier, l.ghURI)
 	if err != nil {
 		l.fail(w, r, failGitHub, err)
+
 		return
 	}
+
 	b := Binding{
 		Issuer: l.provider.Issuer(), Subject: step.caller.Subject, GitHubID: account.ID,
 		Login: account.Login, Email: step.caller.Email, Linked: l.now().UTC(),
@@ -234,11 +261,14 @@ func (l *Link) authorized(w http.ResponseWriter, r *http.Request) {
 	switch err := l.store.Bind(r.Context(), b); {
 	case errors.Is(err, ErrTaken):
 		l.fail(w, r, failTaken, nil, slog.String("caller_subject", b.Subject), slog.Int64("github_user", int64(b.GitHubID)))
+
 		return
 	case err != nil:
 		l.fail(w, r, failStore, err)
+
 		return
 	}
+
 	l.end(w, r)
 	l.logger.InfoContext(r.Context(), "github linked", "caller_subject", b.Subject, "github_user", int64(b.GitHubID))
 	render(w, http.StatusOK, view{Title: "Linked", Email: b.Email, Login: b.Login})
@@ -249,31 +279,38 @@ func (l *Link) authorized(w http.ResponseWriter, r *http.Request) {
 // first.
 func callback[S step](l *Link, r *http.Request) (S, bool) {
 	var zero S
+
 	ids := l.sessionIDs(r)
 	if len(ids) != 1 {
 		return zero, false
 	}
+
 	st, ok := l.take(ids[0]).(S)
+
 	got := r.URL.Query().Get("state")
 	if !ok || got == "" || subtle.ConstantTimeCompare([]byte(got), []byte(st.expected())) != 1 {
 		return zero, false
 	}
+
 	return st, true
 }
 
 func (l *Link) sessionIDs(r *http.Request) []string {
 	var ids []string
+
 	for _, c := range r.Cookies() {
 		if c.Name == l.cookieName {
 			ids = append(ids, c.Value)
 		}
 	}
+
 	return ids
 }
 
 func codeOf(r *http.Request) (string, bool) {
 	q := r.URL.Query()
 	code := q.Get("code")
+
 	return code, q.Has("error") || code == ""
 }
 
@@ -285,44 +322,57 @@ func (l *Link) open(w http.ResponseWriter, st step) bool {
 	id := random()
 	now := l.now()
 	_, starting := st.(signingIn)
+
 	l.mu.Lock()
 	maps.DeleteFunc(l.sessions, func(_ string, s session) bool { return !now.Before(s.expires) })
+
 	n := 0
+
 	for _, s := range l.sessions {
 		if _, ok := s.step.(signingIn); ok == starting {
 			n++
 		}
 	}
+
 	full := n >= l.limit
 	if !full {
 		l.sessions[id] = session{expires: now.Add(sessionTTL), step: st}
 	}
 	l.mu.Unlock()
+
 	if full {
 		return false
 	}
+
 	http.SetCookie(w, l.cookie(id, int(sessionTTL.Seconds())))
+
 	return true
 }
 
 func (l *Link) take(id string) step {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+
 	s, ok := l.sessions[id]
 	delete(l.sessions, id)
+
 	if !ok || !l.now().Before(s.expires) {
 		return nil
 	}
+
 	return s.step
 }
 
 func (l *Link) fail(w http.ResponseWriter, r *http.Request, f failure, err error, attrs ...slog.Attr) {
 	l.end(w, r)
+
 	status, reason, message := f.details()
+
 	attrs = append(attrs, slog.String("step", r.URL.Path), slog.String("reason", reason))
 	if err != nil {
 		attrs = append(attrs, slog.String("error", err.Error()))
 	}
+
 	l.logger.LogAttrs(r.Context(), slog.LevelWarn, "github link failed", attrs...)
 	render(w, status, view{Title: "Not linked", Message: message, Start: l.start})
 }
@@ -331,14 +381,24 @@ func (l *Link) end(w http.ResponseWriter, r *http.Request) {
 	for _, id := range l.sessionIDs(r) {
 		l.take(id)
 	}
+
 	http.SetCookie(w, l.cookie("", -1))
 }
 
 // cookie is Lax, so that the provider's and GitHub's redirects back, which
 // are top-level navigations from another site, carry it.
 func (l *Link) cookie(value string, maxAge int) *http.Cookie {
-	//nolint:gosec // Secure exactly when publicURL is https. Validation allows http only on a loopback listener, where a browser would drop a Secure cookie.
-	return &http.Cookie{Name: l.cookieName, Value: value, Path: l.cookiePath, MaxAge: maxAge, HttpOnly: true, Secure: l.secure, SameSite: http.SameSiteLaxMode}
+	//nolint:gosec // Secure exactly when publicURL is https. Validation allows http only on a loopback
+	// listener, where a browser would drop a Secure cookie.
+	return &http.Cookie{
+		Name:     l.cookieName,
+		Value:    value,
+		Path:     l.cookiePath,
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		Secure:   l.secure,
+		SameSite: http.SameSiteLaxMode,
+	}
 }
 
 func headers(w http.ResponseWriter) {
@@ -363,7 +423,8 @@ var pageTemplate = template.Must(template.New("page").Parse(`<!doctype html>
 <meta charset="utf-8">
 <title>{{.Title}}</title>
 <h1>{{.Title}}</h1>
-{{if .Login}}<p>{{.Email}} is now linked to the GitHub account {{.Login}}. Code search shows you the indexed repositories that {{.Login}} can read on GitHub. You can close this page.</p>
+{{if .Login}}<p>{{.Email}} is now linked to the GitHub account {{.Login}}. Code search shows you the indexed
+repositories that {{.Login}} can read on GitHub. You can close this page.</p>
 <p>If {{.Login}} is not your account, link again with the right one.</p>
 {{else}}<p>{{.Message}}</p>
 <p>To try again, open <a href="{{.Start}}">{{.Start}}</a>.</p>
@@ -381,10 +442,12 @@ func render(w http.ResponseWriter, status int, v view) {
 func random() string {
 	b := make([]byte, randomBytes)
 	_, _ = rand.Read(b)
+
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
 func challenge(verifier string) string {
 	sum := sha256.Sum256([]byte(verifier))
+
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }

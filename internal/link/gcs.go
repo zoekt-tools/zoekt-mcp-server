@@ -54,10 +54,12 @@ func NewGCSStore(ctx context.Context, endpoint, bucket, object string) (*GCSStor
 	// The token source refreshes with this context for the life of the
 	// server, so it must outlive ctx.
 	tokenCtx := context.WithValue(context.WithoutCancel(ctx), oauth2.HTTPClient, &http.Client{Timeout: gcsTimeout})
+
 	creds, err := google.FindDefaultCredentials(tokenCtx, gcsScope)
 	if err != nil {
 		return nil, fmt.Errorf("link store gs://%s/%s: %w", bucket, object, err)
 	}
+
 	return newGCSStore(ctx, oauth2.NewClient(tokenCtx, creds.TokenSource), endpoint, bucket, object)
 }
 
@@ -70,18 +72,27 @@ func newGCSStore(ctx context.Context, hc *http.Client, endpoint, bucket, object 
 	s := &GCSStore{
 		hc:       &c,
 		download: base + "/storage/v1/b/" + url.PathEscape(bucket) + "/o/" + url.PathEscape(object) + "?alt=media",
-		upload:   base + "/upload/storage/v1/b/" + url.PathEscape(bucket) + "/o?" + url.Values{"uploadType": {"media"}, "name": {object}}.Encode(),
-		name:     "gs://" + bucket + "/" + object,
+		upload: base + "/upload/storage/v1/b/" + url.PathEscape(
+			bucket,
+		) + "/o?" + url.Values{
+			"uploadType": {"media"},
+			"name":       {object},
+		}.Encode(),
+		name: "gs://" + bucket + "/" + object,
 	}
+
 	_, gen, err := s.read(ctx)
 	if err == nil && gen == 0 {
-		if err = s.write(ctx, document{}, 0); errors.Is(err, errConflict) {
+		err = s.write(ctx, document{}, 0)
+		if errors.Is(err, errConflict) {
 			err = nil
 		}
 	}
+
 	if err != nil {
 		return nil, err
 	}
+
 	return s, nil
 }
 
@@ -91,7 +102,9 @@ func (s *GCSStore) Lookup(ctx context.Context, issuer, subject string) (Binding,
 	if err != nil {
 		return Binding{}, false, err
 	}
+
 	b, ok := d.lookup(issuer, subject)
+
 	return b, ok, nil
 }
 
@@ -105,31 +118,45 @@ func (s *GCSStore) Bind(ctx context.Context, b Binding) error {
 				return fmt.Errorf("link store %s: %w", s.name, ctx.Err())
 			}
 		}
+
 		d, gen, err := s.read(ctx)
 		if err != nil {
 			return err
 		}
-		if d, err = d.bind(b); err != nil {
+
+		d, err = d.bind(b)
+		if err != nil {
 			return err
 		}
-		if err = s.write(ctx, d, gen); !errors.Is(err, errConflict) {
+
+		err = s.write(ctx, d, gen)
+		if !errors.Is(err, errConflict) {
 			return err
 		}
 	}
+
 	return fmt.Errorf("link store %s: %w %d times in a row", s.name, errConflict, gcsAttempts)
 }
 
 // read returns generation 0 when the object does not exist.
 func (s *GCSStore) read(ctx context.Context) (document, int64, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.download, http.NoBody) //nolint:gosec // The operator chooses the endpoint, bucket and object.
+	req, err := http.NewRequestWithContext( //nolint:gosec // The operator chooses the endpoint, bucket and object.
+		ctx,
+		http.MethodGet,
+		s.download,
+		http.NoBody,
+	)
 	if err != nil {
 		return document{}, 0, fmt.Errorf("link store %s: %w", s.name, err)
 	}
+
 	resp, err := s.hc.Do(req) //nolint:gosec // The operator chooses the endpoint, bucket and object.
 	if err != nil {
 		return document{}, 0, fmt.Errorf("link store %s: %w", s.name, err)
 	}
+
 	defer func() { _ = resp.Body.Close() }()
+
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusNotFound:
@@ -137,18 +164,22 @@ func (s *GCSStore) read(ctx context.Context) (document, int64, error) {
 	default:
 		return document{}, 0, s.refused("read", resp)
 	}
+
 	gen, err := strconv.ParseInt(resp.Header.Get("X-Goog-Generation"), 10, 64)
 	if err != nil || gen <= 0 {
 		return document{}, 0, fmt.Errorf("link store %s: %w", s.name, errNoGeneration)
 	}
+
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return document{}, 0, fmt.Errorf("link store %s: %w", s.name, err)
 	}
+
 	d, err := parseDocument(raw)
 	if err != nil {
 		return document{}, 0, fmt.Errorf("link store %s: %w", s.name, err)
 	}
+
 	return d, gen, nil
 }
 
@@ -159,17 +190,28 @@ func (s *GCSStore) write(ctx context.Context, d document, gen int64) error {
 	if err != nil {
 		return fmt.Errorf("link store %s: %w", s.name, err)
 	}
+
 	u := s.upload + "&ifGenerationMatch=" + strconv.FormatInt(gen, 10)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(raw)) //nolint:gosec // The operator chooses the endpoint, bucket and object.
+
+	req, err := http.NewRequestWithContext( //nolint:gosec // The operator chooses the endpoint, bucket and object.
+		ctx,
+		http.MethodPost,
+		u,
+		bytes.NewReader(raw),
+	)
 	if err != nil {
 		return fmt.Errorf("link store %s: %w", s.name, err)
 	}
+
 	req.Header.Set("Content-Type", "application/json")
+
 	resp, err := s.hc.Do(req) //nolint:gosec // The operator chooses the endpoint, bucket and object.
 	if err != nil {
 		return fmt.Errorf("link store %s: %w", s.name, err)
 	}
+
 	defer func() { _ = resp.Body.Close() }()
+
 	switch resp.StatusCode {
 	case http.StatusOK:
 		return nil
@@ -188,8 +230,11 @@ func (s *GCSStore) refused(op string, resp *http.Response) error {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxGCSErrorBytes)).Decode(&body); err == nil && body.Error.Message != "" {
+
+	err := json.NewDecoder(io.LimitReader(resp.Body, maxGCSErrorBytes)).Decode(&body)
+	if err == nil && body.Error.Message != "" {
 		return fmt.Errorf("link store %s: %s: %w %s: %s", s.name, op, errStorageStatus, resp.Status, body.Error.Message)
 	}
+
 	return fmt.Errorf("link store %s: %s: %w %s", s.name, op, errStorageStatus, resp.Status)
 }

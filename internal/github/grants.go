@@ -48,15 +48,20 @@ type Grant struct {
 // Access is the union over fresh orgs. An org whose snapshot started
 // maxStale or more before now contributes nothing.
 func (g *Grants) Access(u UserID, now time.Time) Grant {
-	var out Grant
-	var scopes []tools.Scope
+	var (
+		out    Grant
+		scopes []tools.Scope
+	)
+
 	for _, og := range g.orgs {
 		age := now.Sub(og.started)
 		if age >= g.maxStale {
 			continue
 		}
+
 		out.Fresh++
 		out.Age = max(out.Age, age)
+
 		switch {
 		case og.everyMember && og.members[u]:
 			scopes = append(scopes, og.all)
@@ -66,6 +71,8 @@ func (g *Grants) Access(u UserID, now time.Time) Grant {
 			}
 		}
 	}
+
 	out.Scope = tools.Union(scopes...)
+
 	return out
 }

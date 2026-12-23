@@ -61,6 +61,7 @@ func UserError(msg string) error {
 	if msg == "" {
 		msg = "invalid arguments"
 	}
+
 	return &userError{msg: msg}
 }
 
@@ -72,11 +73,14 @@ func define[In any](name Tool, title, description string, body func(context.Cont
 	if err != nil {
 		panic(fmt.Sprintf("tool %s: %v", name, err))
 	}
+
 	resolved, err := schema.Resolve(nil)
 	if err != nil {
 		panic(fmt.Sprintf("tool %s: %v", name, err))
 	}
+
 	openWorld := false
+
 	return tool{
 		name: name,
 		def: &mcp.Tool{
@@ -91,6 +95,7 @@ func define[In any](name Tool, title, description string, body func(context.Cont
 			if err != nil {
 				return reply{}, err
 			}
+
 			return body(ctx, c, in)
 		},
 	}
@@ -98,19 +103,28 @@ func define[In any](name Tool, title, description string, body func(context.Cont
 
 func decode[In any](resolved *jsonschema.Resolved, args json.RawMessage) (In, error) {
 	var in In
+
 	if len(args) == 0 || string(args) == "null" {
 		args = json.RawMessage("{}")
 	}
+
 	var m map[string]any
-	if err := json.Unmarshal(args, &m); err != nil {
+
+	err := json.Unmarshal(args, &m)
+	if err != nil {
 		return in, fixable("invalid arguments: want a JSON object")
 	}
-	if err := resolved.Validate(m); err != nil {
+
+	err = resolved.Validate(m)
+	if err != nil {
 		return in, fixable("invalid arguments: %v", err)
 	}
-	if err := json.Unmarshal(args, &in); err != nil {
+
+	err = json.Unmarshal(args, &in)
+	if err != nil {
 		return in, fixable("invalid arguments: %v", err)
 	}
+
 	return in, nil
 }
 
@@ -131,6 +145,7 @@ func (e *env) handler(t tool) mcp.ToolHandler {
 		res := e.serve(ctx, t, req, &rec)
 		rec.Duration = time.Since(start)
 		e.host.Audit(ctx, rec)
+
 		return res, nil
 	}
 }
@@ -139,35 +154,45 @@ func (e *env) serve(ctx context.Context, t tool, req *mcp.CallToolRequest, rec *
 	caller, err := e.host.Identify(ctx, req)
 	if err != nil {
 		rec.Outcome = Denied
+
 		return textResult("access denied", true)
 	}
+
 	rec.Caller = caller
 
 	access, err := e.host.Policy(ctx, caller, t.name)
+
 	rec.Attrs = access.Audit
 	switch {
 	case errors.Is(err, ErrDenied):
 		rec.Outcome = Denied
+
 		return textResult(fmt.Sprintf("access denied: you may not use %s", t.name), true)
 	case err != nil:
 		return e.fail(ctx, rec, err)
 	case access.Scope.Empty():
 		rec.Outcome = OK
+
 		return textResult(noRepositories(access.Reason), false)
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, e.limits.Timeout)
 	defer cancel()
+
 	r, err := t.run(ctx, call{index: e.index.View(access.Scope.s), limits: e.limits}, req.Params.Arguments)
 	if err != nil {
 		if msg, ok := fixableMessage(err); ok {
 			rec.Outcome = ToolError
+
 			return textResult(msg, true)
 		}
+
 		return e.fail(ctx, rec, err)
 	}
+
 	rec.Outcome = OK
 	rec.Facts = r.facts
+
 	return textResult(r.text, false)
 }
 
@@ -179,30 +204,37 @@ func noRepositories(reason string) string {
 	if reason == "" {
 		reason = "You can read no repositories."
 	}
+
 	return cutLine(reason, reasonBytes)
 }
 
-const queryHint = `Words are literal text. Quote a phrase, or a word with a colon or a leading -, as in "localhost:8080". Write a regular expression between slashes, as in /func\s+main/.`
+const queryHint = `Words are literal text. Quote a phrase, or a word with a colon or a leading -, ` +
+	`as in "localhost:8080". Write a regular expression between slashes, as in /func\s+main/.`
 
 func fixableMessage(err error) (string, bool) {
 	if ue, ok := errors.AsType[*userError](err); ok {
 		return ue.msg, true
 	}
+
 	if re, ok := errors.AsType[*index.RevError](err); ok {
 		return re.Msg, true
 	}
+
 	if qe, ok := errors.AsType[*index.QueryError](err); ok {
 		return fmt.Sprintf("invalid query: %s\n%s", qe.Msg, queryHint), true
 	}
+
 	return "", false
 }
 
 func (e *env) fail(ctx context.Context, rec *Record, err error) *mcp.CallToolResult {
 	rec.Outcome = Error
 	e.logger.ErrorContext(ctx, "tool call failed", "call_id", rec.CallID, "tool", string(rec.Tool), "error", err)
+
 	if errors.Is(err, context.DeadlineExceeded) {
 		return textResult(fmt.Sprintf("the search timed out; narrow the query or the repository (call %s)", rec.CallID), true)
 	}
+
 	return textResult(fmt.Sprintf("the search backend failed (call %s)", rec.CallID), true)
 }
 

@@ -42,25 +42,35 @@ type Refresher struct {
 }
 
 // NewRefresher reads the credentials that cfg names. hc may be nil.
-func NewRefresher(ctx context.Context, cfg *config.GitHub, idx Index, hc *http.Client, logger *slog.Logger) (*Refresher, error) {
+func NewRefresher(
+	ctx context.Context,
+	cfg *config.GitHub,
+	idx Index,
+	hc *http.Client,
+	logger *slog.Logger,
+) (*Refresher, error) {
 	base, err := url.Parse(cfg.APIURL)
 	if err != nil {
 		return nil, fmt.Errorf("github apiURL: %w", err)
 	}
+
 	if hc == nil {
 		hc = &http.Client{Timeout: requestTimeout}
 	}
+
 	api := &client{base: base, hc: &http.Client{
 		Transport:     hc.Transport,
 		Timeout:       hc.Timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
+
 	r := &Refresher{orgs: cfg.Orgs, every: cfg.Refresh, api: api, index: idx, logger: logger, now: time.Now}
 	switch {
 	case cfg.App != nil && cfg.Token != nil:
 		return nil, fmt.Errorf("%w: only one of app or token may be set", errConfig)
 	case cfg.App != nil:
-		if r.creds, err = newApp(ctx, cfg.App, api); err != nil {
+		r.creds, err = newApp(ctx, cfg.App, api)
+		if err != nil {
 			return nil, err
 		}
 	case cfg.Token != nil:
@@ -68,11 +78,14 @@ func NewRefresher(ctx context.Context, cfg *config.GitHub, idx Index, hc *http.C
 		if err != nil {
 			return nil, err
 		}
+
 		r.creds = token(t)
 	default:
 		return nil, fmt.Errorf("%w: one of app or token is required", errConfig)
 	}
+
 	r.grants.Store(&Grants{maxStale: cfg.MaxStale})
+
 	return r, nil
 }
 
@@ -83,6 +96,7 @@ func (r *Refresher) Access(u UserID, now time.Time) Grant { return r.grants.Load
 func (r *Refresher) Run(ctx context.Context) {
 	t := time.NewTicker(r.every)
 	defer t.Stop()
+
 	for {
 		_ = r.Refresh(ctx)
 		select {
@@ -99,31 +113,53 @@ func (r *Refresher) Run(ctx context.Context) {
 func (r *Refresher) Refresh(ctx context.Context) error {
 	r.refresh.Lock()
 	defer r.refresh.Unlock()
+
 	old := r.grants.Load()
+
 	next := &Grants{maxStale: old.maxStale, orgs: maps.Clone(old.orgs)}
 	if next.orgs == nil {
 		next.orgs = map[string]orgGrants{}
 	}
+
 	var errs []error
+
 	for _, org := range r.orgs {
-		if err := ctx.Err(); err != nil {
+		err := ctx.Err()
+		if err != nil {
 			errs = append(errs, err)
+
 			break
 		}
+
 		og, err := r.refreshOrg(ctx, org)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", org, err))
+
 			attrs := []any{"org", org, "error", err}
 			if prev, ok := old.orgs[org]; ok {
 				attrs = append(attrs, "age_s", int64(r.now().Sub(prev.started).Seconds()))
 			}
+
 			r.logger.WarnContext(ctx, "github refresh failed; keeping the last snapshot until maxStale", attrs...)
+
 			continue
 		}
+
 		next.orgs[org] = og
-		r.logger.InfoContext(ctx, "github refreshed", "org", org, "every_member", og.everyMember, "duration_ms", r.now().Sub(og.started).Milliseconds())
+		r.logger.InfoContext(
+			ctx,
+			"github refreshed",
+			"org",
+			org,
+			"every_member",
+			og.everyMember,
+			"duration_ms",
+			r.now().Sub(og.started).Milliseconds(),
+		)
 	}
+
 	r.grants.Store(next)
+
 	return errors.Join(errs...)
 }
 
@@ -139,35 +175,44 @@ type ghUser struct {
 
 func (r *Refresher) refreshOrg(ctx context.Context, org string) (orgGrants, error) {
 	og := orgGrants{started: r.now()}
+
 	auth, err := r.creds.auth(ctx, org)
 	if err != nil {
 		return og, err
 	}
+
 	names, full, err := r.readable(ctx, org, auth)
 	if err != nil {
 		return og, err
 	}
+
 	og.all = tools.OnlyRepos(names...)
 
 	var details struct {
 		Base *string `json:"default_repository_permission"`
 	}
-	if _, err := r.api.do(ctx, http.MethodGet, r.api.url("/orgs/"+org, nil), auth, &details); err != nil {
+
+	_, err = r.api.do(ctx, http.MethodGet, r.api.url("/orgs/"+org, nil), auth, &details)
+	if err != nil {
 		return og, err
 	}
+
 	if b := details.Base; b != nil && (*b == "read" || *b == "write" || *b == "admin") {
 		members, err := list(ctx, r.api, auth, "/orgs/"+org+"/members", nil, array[ghUser])
 		if err != nil {
 			return og, err
 		}
+
 		og.everyMember, og.members = true, make(map[UserID]bool, len(members))
 		for _, m := range members {
 			og.members[m.ID] = true
 		}
+
 		return og, nil
 	}
 
 	byUser := map[UserID][]string{}
+
 	for i, name := range names {
 		type collaborator struct {
 			ghUser
@@ -176,20 +221,31 @@ func (r *Refresher) refreshOrg(ctx context.Context, org string) (orgGrants, erro
 				Pull bool `json:"pull"`
 			} `json:"permissions"`
 		}
-		cs, err := list(ctx, r.api, auth, "/repos/"+full[i]+"/collaborators", url.Values{"affiliation": {"all"}}, array[collaborator])
+
+		cs, err := list(
+			ctx,
+			r.api,
+			auth,
+			"/repos/"+full[i]+"/collaborators",
+			url.Values{"affiliation": {"all"}},
+			array[collaborator],
+		)
 		if err != nil {
 			return og, err
 		}
+
 		for _, c := range cs {
 			if c.Permissions.Pull {
 				byUser[c.ID] = append(byUser[c.ID], name)
 			}
 		}
 	}
+
 	og.byUser = make(map[UserID]tools.Scope, len(byUser))
 	for u, repos := range byUser {
 		og.byUser[u] = tools.OnlyRepos(repos...)
 	}
+
 	return og, nil
 }
 
@@ -207,17 +263,22 @@ func (r *Refresher) readable(ctx context.Context, org, auth string) ([]string, [
 			var page struct {
 				Repositories []ghRepo `json:"repositories"`
 			}
-			if err := json.Unmarshal(raw, &page); err != nil {
+
+			err := json.Unmarshal(raw, &page)
+			if err != nil {
 				return nil, fmt.Errorf("decode: %w", err)
 			}
+
 			return page.Repositories, nil
 		})
 	} else {
 		listed, err = list(ctx, r.api, auth, "/orgs/"+org+"/repos", url.Values{"type": {"all"}}, array[ghRepo])
 	}
+
 	if err != nil {
 		return nil, nil, err
 	}
+
 	onGitHub := make(map[string]ghRepo, len(listed))
 	for _, g := range listed {
 		owner, _, _ := strings.Cut(g.FullName, "/")
@@ -227,21 +288,28 @@ func (r *Refresher) readable(ctx context.Context, org, auth string) ([]string, [
 	}
 
 	prefix := "github.com/" + org + "/"
+
 	indexed, err := r.index.Repos(ctx, "(?i)^"+regexp.QuoteMeta(prefix))
 	if err != nil {
 		return nil, nil, err
 	}
+
 	var names, full []string
+
 	for _, ir := range indexed {
-		if len(ir.Name) <= len(prefix) || !strings.EqualFold(ir.Name[:len(prefix)], prefix) || strings.Contains(ir.Name[len(prefix):], "/") {
+		if len(ir.Name) <= len(prefix) || !strings.EqualFold(ir.Name[:len(prefix)], prefix) ||
+			strings.Contains(ir.Name[len(prefix):], "/") {
 			continue
 		}
+
 		g, ok := onGitHub[strings.ToLower(ir.Name[len("github.com/"):])]
 		if !ok || ir.IndexedAt.Before(g.Created) {
 			continue
 		}
+
 		names = append(names, ir.Name)
 		full = append(full, g.FullName)
 	}
+
 	return names, full, nil
 }

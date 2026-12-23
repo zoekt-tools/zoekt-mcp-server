@@ -22,18 +22,23 @@ func Version() string {
 	if version != "" {
 		return version
 	}
+
 	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
 		return info.Main.Version
 	}
+
 	return "dev"
 }
 
 // NewLogger creates a JSON logger with a component name and the requested level.
 func NewLogger(w io.Writer, component, level string) (*slog.Logger, error) {
 	var l slog.Level
-	if err := l.UnmarshalText([]byte(level)); err != nil {
+
+	err := l.UnmarshalText([]byte(level))
+	if err != nil {
 		return nil, fmt.Errorf("%w %q", errLogLevel, level)
 	}
+
 	return slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: l})).With("component", component), nil
 }
 
@@ -43,5 +48,6 @@ func SignalContext() (context.Context, context.CancelFunc) {
 	// stop restores default signal handling, so a second signal ends a
 	// process that is shutting down.
 	context.AfterFunc(ctx, stop)
+
 	return ctx, stop
 }

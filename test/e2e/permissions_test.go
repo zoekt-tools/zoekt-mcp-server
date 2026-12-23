@@ -24,21 +24,26 @@ const aliceID = 101
 func githubName(repo string) (string, string, bool) {
 	rest, ok := strings.CutPrefix(repo, "github.com/")
 	owner, name, found := strings.Cut(rest, "/")
+
 	return owner, name, ok && found && owner != "" && name != "" && !strings.Contains(name, "/")
 }
 
 func call(t *testing.T, cs *mcp.ClientSession, tool string, args map[string]any) (string, bool) {
 	t.Helper()
+
 	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
 	if err != nil {
 		t.Fatalf("%s: %v", tool, err)
 	}
+
 	var b strings.Builder
+
 	for _, c := range res.Content {
 		if tc, ok := c.(*mcp.TextContent); ok {
 			b.WriteString(tc.Text)
 		}
 	}
+
 	return b.String(), res.IsError
 }
 
@@ -51,20 +56,25 @@ type readers struct {
 func twoRepos(t *testing.T, direct zoektDirect) readers {
 	t.Helper()
 	all := direct.repos(t)
+
 	r := readers{allowed: os.Getenv("E2E_REPO")}
 	if r.allowed == "" && len(all) > 0 {
 		r.allowed = all[0]
 	}
+
 	for _, name := range all {
 		if _, _, ok := githubName(name); ok && name != r.allowed {
 			r.forbidden = name
+
 			break
 		}
 	}
+
 	allowedOwner, allowedName, ok := githubName(r.allowed)
 	if !ok || r.forbidden == "" {
 		t.Skipf("the index needs two repositories under github.com/<org>/, one of them E2E_REPO; it has %v", all)
 	}
+
 	forbiddenOwner, forbiddenName, _ := githubName(r.forbidden)
 	long := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 	orgs := map[string]*githubtest.Org{}
@@ -74,14 +84,20 @@ func twoRepos(t *testing.T, direct zoektDirect) readers {
 			o = &githubtest.Org{Login: owner, Base: "null"}
 			orgs[strings.ToLower(owner)] = o
 		}
-		o.Repos = append(o.Repos, githubtest.Repo{Name: name, Created: long, Collaborators: []githubtest.Collaborator{{User: reader, Pull: true}}})
+
+		o.Repos = append(
+			o.Repos,
+			githubtest.Repo{Name: name, Created: long, Collaborators: []githubtest.Collaborator{{User: reader, Pull: true}}},
+		)
 	}
 	add(allowedOwner, allowedName, githubtest.User{ID: aliceID, Login: "alice"})
 	add(forbiddenOwner, forbiddenName, githubtest.User{ID: 202, Login: "bob"})
+
 	for login, o := range orgs {
 		r.orgs = append(r.orgs, *o)
 		r.orgNames = append(r.orgNames, login)
 	}
+
 	return r
 }
 
@@ -95,10 +111,16 @@ func TestPermissionsOverHTTP(t *testing.T) {
 	absent := "github.com/" + forbiddenOwner + "/zz-absent-e2e"
 
 	term := commonTerm(t, direct, allowed, forbidden)
-	forbiddenPaths := direct.search(t, "repo:^"+regexp.QuoteMeta(forbidden)+"$ "+term, &zoekt.SearchOptions{MaxDocDisplayCount: 1})
+
+	forbiddenPaths := direct.search(
+		t,
+		"repo:^"+regexp.QuoteMeta(forbidden)+"$ "+term,
+		&zoekt.SearchOptions{MaxDocDisplayCount: 1},
+	)
 	if term == "" || len(forbiddenPaths.Files) == 0 {
 		t.Fatalf("no term matches in both %s and %s, so nothing could leak", allowed, forbidden)
 	}
+
 	forbiddenPath := forbiddenPaths.Files[0].FileName
 
 	gh := githubtest.Serve(t, 100, r.orgs...)
@@ -135,34 +157,50 @@ authorization:
 `, addr, listen, base, clientID, authtest.AllowedDomain, ti.URL, strings.Join(r.orgNames, ", "), token, gh.URL, users))
 
 	var stderr lockedBuffer
-	cmd := exec.CommandContext(t.Context(), binary, "serve", "-config", config) //nolint:gosec // The test runs the local binary specified by the fixture runner.
+
+	//nolint:gosec // The test runs the local binary specified by the fixture runner.
+	cmd := exec.CommandContext(t.Context(), binary, "serve", "-config", config)
 	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
+
+	err := cmd.Start()
+	if err != nil {
 		t.Fatal(err)
 	}
+
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
+
 	waitReady(t, base, exited, &stderr)
 
 	alice := authtest.Connect(t, base+"/mcp", authtest.Valid)
 	deadline := time.Now().Add(30 * time.Second)
+
 	listed, _ := call(t, alice, "list_repos", map[string]any{"query": ""})
 	for strings.Contains(listed, "unavailable") {
 		if time.Now().After(deadline) {
 			t.Fatalf("list_repos still says %q after 30s\n%s", listed, &stderr)
 		}
+
 		time.Sleep(100 * time.Millisecond)
+
 		listed, _ = call(t, alice, "list_repos", map[string]any{"query": ""})
 	}
+
 	githubCalls := len(gh.Requests())
 
 	{
 		if !strings.HasPrefix(listed, "1 repository.\n") || !strings.Contains(listed, "\n"+allowed+"  ") {
 			t.Errorf("list_repos = %q, want exactly %s", listed, allowed)
 		}
+
 		found, _ := call(t, alice, "keyword_search", map[string]any{"query": "/" + term + "/"})
-		oracle := direct.search(t, "repo:^"+regexp.QuoteMeta(allowed)+"$ case:no "+term, &zoekt.SearchOptions{MaxDocDisplayCount: 1})
+		oracle := direct.search(
+			t,
+			"repo:^"+regexp.QuoteMeta(allowed)+"$ case:no "+term,
+			&zoekt.SearchOptions{MaxDocDisplayCount: 1},
+		)
 		checkFileCount(t, found, oracle.FileCount)
+
 		calls := []map[string]any{
 			{"tool": "list_repos", "query": ""},
 			{"tool": "list_repos", "query": "/"},
@@ -173,6 +211,7 @@ authorization:
 		for _, c := range calls {
 			tool, _ := c["tool"].(string)
 			delete(c, "tool")
+
 			text, _ := call(t, alice, tool, c)
 			if strings.Contains(text, forbidden) || strings.Contains(text, forbiddenOwner+"/"+forbiddenName) {
 				t.Errorf("%s %v names %s:\n%s", tool, c, forbidden, text)
@@ -204,9 +243,22 @@ authorization:
 		} {
 			got, gotErr := call(t, alice, probe.tool, probe.args(forbidden))
 			want, wantErr := call(t, alice, probe.tool, probe.args(absent))
-			got = strings.ReplaceAll(strings.ReplaceAll(got, regexp.QuoteMeta(forbidden), regexp.QuoteMeta(absent)), forbidden, absent)
+
+			got = strings.ReplaceAll(
+				strings.ReplaceAll(got, regexp.QuoteMeta(forbidden), regexp.QuoteMeta(absent)),
+				forbidden,
+				absent,
+			)
 			if got != want || gotErr != wantErr {
-				t.Errorf("%s on %s: %q (error %v), want what an absent repository gets, %q (error %v)", probe.tool, forbidden, got, gotErr, want, wantErr)
+				t.Errorf(
+					"%s on %s: %q (error %v), want what an absent repository gets, %q (error %v)",
+					probe.tool,
+					forbidden,
+					got,
+					gotErr,
+					want,
+					wantErr,
+				)
 			}
 		}
 	}
@@ -221,9 +273,12 @@ authorization:
 	if n := len(gh.Requests()); n != githubCalls {
 		t.Errorf("the tool calls made %d GitHub requests, want none", n-githubCalls)
 	}
-	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+
+	err = cmd.Process.Signal(syscall.SIGTERM)
+	if err != nil {
 		t.Fatal(err)
 	}
+
 	select {
 	case err := <-exited:
 		if err != nil {
@@ -237,26 +292,35 @@ authorization:
 	if strings.Contains(log, forbidden) {
 		t.Errorf("the server's log names %s:\n%s", forbidden, log)
 	}
+
 	checkGitHubUserAudit(t, log, forbidden)
 }
 
 // commonTerm is a search term that matches files in both repositories.
 func commonTerm(t *testing.T, direct zoektDirect, allowed, forbidden string) string {
 	t.Helper()
+
 	for _, candidate := range []string{"hello", "func|def|class|package|import", "."} {
-		if direct.search(t, "repo:^"+regexp.QuoteMeta(forbidden)+"$ "+candidate, &zoekt.SearchOptions{MaxDocDisplayCount: 1}).FileCount > 0 &&
+		if direct.search(
+			t,
+			"repo:^"+regexp.QuoteMeta(forbidden)+"$ "+candidate,
+			&zoekt.SearchOptions{MaxDocDisplayCount: 1},
+		).FileCount > 0 &&
 			direct.search(t, "repo:^"+regexp.QuoteMeta(allowed)+"$ "+candidate, &zoekt.SearchOptions{MaxDocDisplayCount: 1}).FileCount > 0 {
 			return candidate
 		}
 	}
+
 	return ""
 }
 
 func checkUnlinkedCaller(t *testing.T, cs *mcp.ClientSession, calls map[string]map[string]any) {
 	t.Helper()
+
 	for tool, args := range calls {
 		text, isError := call(t, cs, tool, args)
-		if isError || !strings.HasPrefix(text, "No GitHub account is linked to your email") || strings.Contains(text, "github.com/") {
+		if isError || !strings.HasPrefix(text, "No GitHub account is linked to your email") ||
+			strings.Contains(text, "github.com/") {
 			t.Errorf("%s as an unlinked caller: %q (error %v), want only the reason", tool, text, isError)
 		}
 	}
@@ -264,7 +328,9 @@ func checkUnlinkedCaller(t *testing.T, cs *mcp.ClientSession, calls map[string]m
 
 func checkGitHubUserAudit(t *testing.T, log, forbidden string) {
 	t.Helper()
+
 	var unlinked, linked int
+
 	for _, line := range auditLines(t, log, forbidden) {
 		switch line["github_user"] {
 		case "unlinked":
@@ -275,6 +341,7 @@ func checkGitHubUserAudit(t *testing.T, log, forbidden string) {
 			t.Errorf("audit line %v, want github_user %d or unlinked", line, aliceID)
 		}
 	}
+
 	if unlinked != 4 || linked == 0 {
 		t.Errorf("got %d unlinked and %d linked audit lines, want 4 and some", unlinked, linked)
 	}

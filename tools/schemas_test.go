@@ -18,13 +18,17 @@ import (
 // agents read these bytes. Run UPDATE_SNAPSHOTS=true go test ./tools/... and review the diff.
 func TestSchemas(t *testing.T) {
 	t.Parallel()
+
 	update := os.Getenv("UPDATE_SNAPSHOTS") == "true"
+
 	dir, err := os.OpenRoot(filepath.Join("..", "schemas"))
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() { _ = dir.Close() })
 	h := newHarness(t, &fakezoekt.Server{}, nil)
+
 	res, err := h.session.ListTools(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -33,25 +37,38 @@ func TestSchemas(t *testing.T) {
 	var listed []string
 	for _, tool := range res.Tools {
 		listed = append(listed, tool.Name)
+
 		got, err := json.MarshalIndent(tool, "", "  ")
 		if err != nil {
 			t.Fatal(err)
 		}
+
 		got = append(got, '\n')
+
 		path := tool.Name + ".json"
 		if update {
-			if err := dir.WriteFile(path, got, 0o644); err != nil {
+			err := dir.WriteFile(path, got, 0o644)
+			if err != nil {
 				t.Fatal(err)
 			}
+
 			continue
 		}
+
 		want, err := dir.ReadFile(path)
 		if err != nil {
 			t.Errorf("%s has no snapshot; run UPDATE_SNAPSHOTS=true go test ./tools/...: %v", tool.Name, err)
+
 			continue
 		}
+
 		if !bytes.Equal(got, want) {
-			t.Errorf("%s differs from %s; run UPDATE_SNAPSHOTS=true go test ./tools/... and review the diff.\ngot:\n%s", tool.Name, path, got)
+			t.Errorf(
+				"%s differs from %s; run UPDATE_SNAPSHOTS=true go test ./tools/... and review the diff.\ngot:\n%s",
+				tool.Name,
+				path,
+				got,
+			)
 		}
 	}
 
@@ -59,6 +76,7 @@ func TestSchemas(t *testing.T) {
 	for _, name := range tools.Tools() {
 		want = append(want, string(name))
 	}
+
 	if !slices.Equal(slices.Sorted(slices.Values(listed)), slices.Sorted(slices.Values(want))) {
 		t.Errorf("listed tools %v, want Tools() %v", listed, want)
 	}
@@ -67,6 +85,7 @@ func TestSchemas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	for _, f := range files {
 		if name := strings.TrimSuffix(filepath.Base(f), ".json"); !slices.Contains(listed, name) {
 			t.Errorf("schemas/%s is a snapshot of no tool; delete it", f)

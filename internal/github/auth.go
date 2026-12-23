@@ -57,8 +57,11 @@ const (
 type appSigner func(context.Context, [sha256.Size]byte) ([]byte, error)
 
 func newApp(ctx context.Context, cfg *config.GitHubApp, api *client) (*app, error) {
-	var sign appSigner
-	var err error
+	var (
+		sign appSigner
+		err  error
+	)
+
 	switch {
 	case cfg.PrivateKey != nil && cfg.GoogleKMSKeyVersion == "":
 		sign, err = pemSigner(*cfg.PrivateKey)
@@ -67,9 +70,11 @@ func newApp(ctx context.Context, cfg *config.GitHubApp, api *client) (*app, erro
 	default:
 		return nil, fmt.Errorf("%w: github app: exactly one of privateKey or googleKMSKeyVersion is required", errConfig)
 	}
+
 	if err != nil {
 		return nil, err
 	}
+
 	return &app{id: cfg.ID, sign: sign, api: api, tokens: map[string]installationToken{}}, nil
 }
 
@@ -78,10 +83,12 @@ func pemSigner(ref config.SecretRef) (appSigner, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	key, err := jwt.ParseRSAPrivateKeyFromPEM(pemKey)
 	if err != nil {
 		return nil, fmt.Errorf("github app private key: %w", err)
 	}
+
 	return func(_ context.Context, digest [sha256.Size]byte) ([]byte, error) {
 		return rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
 	}, nil
@@ -92,36 +99,49 @@ func (*app) installation() bool { return true }
 func (a *app) auth(ctx context.Context, org string) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+
 	t := a.tokens[org]
 	if t.value != "" && time.Now().Add(tokenMargin).Before(t.expires) {
 		return "Bearer " + t.value, nil
 	}
+
 	appAuth, err := a.jwt(ctx)
 	if err != nil {
 		return "", err
 	}
+
 	if t.id == 0 {
 		var inst struct {
 			ID int64 `json:"id"`
 		}
-		if _, err := a.api.do(ctx, http.MethodGet, a.api.url("/orgs/"+org+"/installation", nil), appAuth, &inst); err != nil {
+
+		_, err := a.api.do(ctx, http.MethodGet, a.api.url("/orgs/"+org+"/installation", nil), appAuth, &inst)
+		if err != nil {
 			return "", err
 		}
+
 		t.id = inst.ID
 	}
+
 	var issued struct {
 		Token     string    `json:"token"`
 		ExpiresAt time.Time `json:"expires_at"`
 	}
+
 	path := "/app/installations/" + strconv.FormatInt(t.id, 10) + "/access_tokens"
-	if _, err := a.api.do(ctx, http.MethodPost, a.api.url(path, nil), appAuth, &issued); err != nil {
+
+	_, err = a.api.do(ctx, http.MethodPost, a.api.url(path, nil), appAuth, &issued)
+	if err != nil {
 		return "", err
 	}
+
 	if strings.TrimSpace(issued.Token) == "" {
 		return "", fmt.Errorf("github: POST %s: %w: no token in the answer", path, errUnexpectedResponse)
 	}
+
 	t.value, t.expires = issued.Token, issued.ExpiresAt
 	a.tokens[org] = t
+
 	return "Bearer " + t.value, nil
 }
 
@@ -134,13 +154,16 @@ func (a *app) jwt(ctx context.Context) (string, error) {
 		IssuedAt:  jwt.NewNumericDate(now.Add(-time.Minute)),
 		ExpiresAt: jwt.NewNumericDate(now.Add(jwtLifetime)),
 	})
+
 	input, err := token.SigningString()
 	if err != nil {
 		return "", fmt.Errorf("github app jwt: %w", err)
 	}
+
 	signature, err := a.sign(ctx, sha256.Sum256([]byte(input)))
 	if err != nil {
 		return "", fmt.Errorf("github app jwt: %w", err)
 	}
+
 	return "Bearer " + input + "." + token.EncodeSegment(signature), nil
 }

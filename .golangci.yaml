@@ -13,13 +13,10 @@ linters:
     # 569 restricted to this module's types, 98 in non-test code alone.
     - exhaustruct_v5
 
-    # Existing code still violates these. Each one leaves this list together
-    # with its fixes.
-    - lll
-    - nlreturn
-    - noinlineerr
+    # Disabled on purpose. 388 findings remain after the idiomatic-name
+    # settings; they are short conventional names (h, s, f, p, q, b, gh, cs) in
+    # small scopes, and renaming them lengthens code without clarifying it.
     - varnamelen
-    - wsl_v5
 
   settings:
     cyclop:
@@ -48,6 +45,9 @@ linters:
               desc: use math/rand/v2
     exhaustive:
       default-signifies-exhaustive: true
+    funlen:
+      # wsl_v5 adds blank lines between statements, which the default 60 counts.
+      lines: 80
     ireturn:
       allow:
         - anon
@@ -89,11 +89,20 @@ linters:
         linters:
           - cyclop
           - funlen
+          - maintidx
       # Fixtures for tests, whose literals are test data rather than policy.
       - path: ^internal/(authtest|fakezoekt|gcstest|githubtest)/
         linters:
           - goconst
           - mnd
+      # Test tables hold long literal inputs and expected messages.
+      - path: _test\.go
+        linters:
+          - lll
+      # Struct tags cannot be wrapped.
+      - source: 'jsonschema:"'
+        linters:
+          - lll
       # These JSON shapes are camelCase by contract (Cloud KMS REST API, the
       # plugin manifest, MCP tool arguments, the persisted link record).
       - path: ^(internal/github/kms(_internal_test)?|internal/plugin/plugin|tools/read_file|internal/link/store)\.go$
