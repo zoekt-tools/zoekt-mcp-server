@@ -8,12 +8,15 @@ linters:
     - gomodguard
     - wsl
 
+    # Disabled on purpose. Partial struct literals (zero-value fields, table
+    # tests, optional-field structs) are idiomatic Go: 631 findings by default,
+    # 569 restricted to this module's types, 98 in non-test code alone.
+    - exhaustruct_v5
+
     # Existing code still violates these. Each one leaves this list together
     # with its fixes.
     - cyclop
-    - depguard
     - err113
-    - exhaustruct_v5
     - funlen
     - gochecknoglobals
     - gocognit
@@ -26,12 +29,32 @@ linters:
     - nlreturn
     - noinlineerr
     - tagliatelle
-    - testpackage
     - varnamelen
     - wrapcheck
     - wsl_v5
 
   settings:
+    depguard:
+      rules:
+        main:
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/zoekt-tools/zoekt-mcp-server
+            - github.com/golang-jwt/jwt/v5
+            - github.com/google/jsonschema-go
+            - github.com/grafana/regexp
+            - github.com/modelcontextprotocol/go-sdk
+            - github.com/sourcegraph/zoekt
+            - go.yaml.in/yaml/v3
+            - golang.org/x/oauth2
+            - golang.org/x/sync
+            - google.golang.org/grpc
+          deny:
+            - pkg: io/ioutil
+              desc: deprecated since Go 1.16; use io and os
+            - pkg: math/rand$
+              desc: use math/rand/v2
     exhaustive:
       default-signifies-exhaustive: true
     nolintlint:
