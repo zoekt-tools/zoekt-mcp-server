@@ -73,13 +73,13 @@ func (f *FileIdentity) read() (map[string]UserID, error) {
 	for _, email := range slices.Sorted(maps.Keys(users)) {
 		u := users[email]
 		if !emailRE.MatchString(email) || strings.ToLower(email) != email {
-			return nil, fmt.Errorf("identity file %s: %q is not a lowercase email address", f.path, email)
+			return nil, fmt.Errorf("identity file %s: %w: %q is not a lowercase email address", f.path, errBadIdentity, email)
 		}
 		if u <= 0 {
-			return nil, fmt.Errorf("identity file %s: %s: want a numeric GitHub user ID", f.path, email)
+			return nil, fmt.Errorf("identity file %s: %w: %s: want a numeric GitHub user ID", f.path, errBadIdentity, email)
 		}
 		if other, ok := emails[u]; ok {
-			return nil, fmt.Errorf("identity file %s: %s and %s have the same GitHub user ID %d", f.path, other, email, u)
+			return nil, fmt.Errorf("identity file %s: %w: %s and %s have the same GitHub user ID %d", f.path, errBadIdentity, other, email, u)
 		}
 		emails[u] = email
 	}

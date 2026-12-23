@@ -209,6 +209,16 @@ const (
 	MaxIdentityTTL = time.Hour
 )
 
+var (
+	errInvalid       = errors.New("invalid configuration")
+	errEmptyDocument = errors.New("empty document")
+	errMultipleDocs  = errors.New("multiple YAML documents are not supported")
+	errSecretBoth    = errors.New("only one of file or env may be set")
+	errSecretNone    = errors.New("one of file or env is required")
+	errSecretUnset   = errors.New("variable is not set")
+	errSecretEmpty   = errors.New("value is empty")
+)
+
 // Load reads and validates a configuration file.
 func Load(path string) (*Config, error) {
 	b, err := os.ReadFile(path) //nolint:gosec // The operator chooses the config path.
@@ -225,13 +235,13 @@ func Parse(b []byte) (*Config, error) {
 	var cfg Config
 	if err := dec.Decode(&cfg); err != nil {
 		if errors.Is(err, io.EOF) {
-			return nil, errors.New("parse config: empty document")
+			return nil, fmt.Errorf("parse config: %w", errEmptyDocument)
 		}
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
 	var extra any
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return nil, errors.New("parse config: multiple YAML documents are not supported")
+		return nil, fmt.Errorf("parse config: %w", errMultipleDocs)
 	}
 	cfg.applyDefaults()
 	if err := cfg.validate(); err != nil {
@@ -299,7 +309,7 @@ func (r SecretRef) Load() ([]byte, error) {
 	var v []byte
 	switch {
 	case r.File != "" && r.Env != "":
-		return nil, errors.New("secret reference: only one of file or env may be set")
+		return nil, fmt.Errorf("secret reference: %w", errSecretBoth)
 	case r.File != "":
 		b, err := os.ReadFile(r.File)
 		if err != nil {
@@ -309,15 +319,15 @@ func (r SecretRef) Load() ([]byte, error) {
 	case r.Env != "":
 		s, ok := os.LookupEnv(r.Env)
 		if !ok {
-			return nil, fmt.Errorf("read secret %s: variable is not set", r)
+			return nil, fmt.Errorf("read secret %s: %w", r, errSecretUnset)
 		}
 		v = []byte(s)
 	default:
-		return nil, errors.New("secret reference: one of file or env is required")
+		return nil, fmt.Errorf("secret reference: %w", errSecretNone)
 	}
 	v = bytes.TrimRight(v, "\r\n")
 	if len(bytes.TrimSpace(v)) == 0 {
-		return nil, fmt.Errorf("read secret %s: value is empty", r)
+		return nil, fmt.Errorf("read secret %s: %w", r, errSecretEmpty)
 	}
 	return v, nil
 }

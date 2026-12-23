@@ -3,6 +3,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -13,6 +14,8 @@ import (
 )
 
 var version = ""
+
+var errLogLevel = errors.New("invalid log level")
 
 // Version returns the injected release version, module version, or dev.
 func Version() string {
@@ -29,7 +32,7 @@ func Version() string {
 func NewLogger(w io.Writer, component, level string) (*slog.Logger, error) {
 	var l slog.Level
 	if err := l.UnmarshalText([]byte(level)); err != nil {
-		return nil, fmt.Errorf("invalid log level %q", level)
+		return nil, fmt.Errorf("%w %q", errLogLevel, level)
 	}
 	return slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: l})).With("component", component), nil
 }

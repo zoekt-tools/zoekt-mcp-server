@@ -23,6 +23,8 @@ import (
 
 const audience = "zoekt-mcp"
 
+var errConnectionRefused = errors.New("connection refused")
+
 // served answers every request from h in memory, so a synctest bubble's
 // fake clock covers the whole exchange.
 type served struct {
@@ -32,7 +34,7 @@ type served struct {
 
 func (s served) RoundTrip(r *http.Request) (*http.Response, error) {
 	if s.down != nil && *s.down {
-		return nil, errors.New("connection refused")
+		return nil, errConnectionRefused
 	}
 	rec := httptest.NewRecorder()
 	s.h.ServeHTTP(rec, r)

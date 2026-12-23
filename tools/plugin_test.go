@@ -18,6 +18,8 @@ import (
 	"github.com/zoekt-tools/zoekt-mcp-server/tools"
 )
 
+var errSidecarCrash = errors.New("internal sidecar crash with secret")
+
 const (
 	pluginRepo   = "github.com/org/api"
 	pluginCommit = "0123456789abcdef0123456789abcdef01234567"
@@ -446,7 +448,7 @@ func TestPluginToolGuardrailsAndErrors(t *testing.T) {
 			t.Errorf("UserError outcome = %s, want tool_error", rec.Outcome)
 		}
 
-		callErr = errors.New("internal sidecar crash with secret")
+		callErr = errSidecarCrash
 		got = h.call(t, "semantic_search", map[string]any{"repo": pluginRepo, "symbol": "X"}, true)
 		if strings.Contains(got, "secret") || !strings.Contains(got, "call ") {
 			t.Errorf("backend error text = %q", got)

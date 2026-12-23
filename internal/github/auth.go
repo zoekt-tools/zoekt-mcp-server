@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -66,7 +65,7 @@ func newApp(ctx context.Context, cfg *config.GitHubApp, api *client) (*app, erro
 	case cfg.PrivateKey == nil && cfg.GoogleKMSKeyVersion != "":
 		sign, err = googleKMSSigner(ctx, cfg.GoogleKMSKeyVersion)
 	default:
-		return nil, errors.New("github app: exactly one of privateKey or googleKMSKeyVersion is required")
+		return nil, fmt.Errorf("%w: github app: exactly one of privateKey or googleKMSKeyVersion is required", errConfig)
 	}
 	if err != nil {
 		return nil, err
@@ -119,7 +118,7 @@ func (a *app) auth(ctx context.Context, org string) (string, error) {
 		return "", err
 	}
 	if strings.TrimSpace(issued.Token) == "" {
-		return "", fmt.Errorf("github: POST %s: no token in the answer", path)
+		return "", fmt.Errorf("github: POST %s: %w: no token in the answer", path, errUnexpectedResponse)
 	}
 	t.value, t.expires = issued.Token, issued.ExpiresAt
 	a.tokens[org] = t

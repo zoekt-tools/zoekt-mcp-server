@@ -3,6 +3,7 @@ package github_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,8 @@ import (
 	"github.com/zoekt-tools/zoekt-mcp-server/internal/githubtest"
 	"github.com/zoekt-tools/zoekt-mcp-server/internal/index"
 )
+
+var errZoektDown = errors.New("zoekt is down")
 
 const (
 	alice github.UserID = 101
@@ -52,7 +55,7 @@ func (f *fakeIndex) Repos(_ context.Context, match string) ([]index.Repo, error)
 	}
 	re, err := regexp.Compile(match)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("compile %q: %w", match, err)
 	}
 	var out []index.Repo
 	for _, r := range f.repos {
@@ -415,7 +418,7 @@ func TestNoSnapshotMeansNothing(t *testing.T) {
 	}
 
 	idx.mu.Lock()
-	idx.err = errors.New("zoekt is down")
+	idx.err = errZoektDown
 	idx.mu.Unlock()
 	gh.Fail("/orgs/example-org/members", githubtest.Fault{})
 	if err := s.r.Refresh(t.Context()); err == nil || !strings.Contains(err.Error(), "zoekt is down") {

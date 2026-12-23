@@ -20,6 +20,7 @@ package tools
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 
@@ -146,22 +147,24 @@ type Host struct {
 	Plugins []PluginTool
 }
 
+var errRegister = errors.New("tools: cannot register")
+
 // Register adds every tool to s. zoekt is a connection to zoekt-webserver's
 // gRPC API, which it serves on its HTTP port. Replies can pass gRPC's default
 // 4 MiB receive limit, so dial it with a higher one.
 func Register(s *mcp.Server, zoekt grpc.ClientConnInterface, h Host) error {
 	var missing []error
 	if zoekt == nil {
-		missing = append(missing, errors.New("tools: zoekt connection is nil"))
+		missing = append(missing, fmt.Errorf("%w: zoekt connection is nil", errRegister))
 	}
 	if h.Identify == nil {
-		missing = append(missing, errors.New("tools: Host.Identify is required"))
+		missing = append(missing, fmt.Errorf("%w: Host.Identify is required", errRegister))
 	}
 	if h.Policy == nil {
-		missing = append(missing, errors.New("tools: Host.Policy is required"))
+		missing = append(missing, fmt.Errorf("%w: Host.Policy is required", errRegister))
 	}
 	if h.Audit == nil {
-		missing = append(missing, errors.New("tools: Host.Audit is required"))
+		missing = append(missing, fmt.Errorf("%w: Host.Audit is required", errRegister))
 	}
 	limits, err := h.Limits.resolve()
 	if err != nil {

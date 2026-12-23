@@ -13,6 +13,8 @@ import (
 	"github.com/zoekt-tools/zoekt-mcp-server/tools"
 )
 
+var errDirectoryDown = errors.New("directory down")
+
 func writeIdentities(t *testing.T, path, yaml string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
@@ -96,7 +98,7 @@ func TestCachedIdentity(t *testing.T) {
 	src := &countingIdentity{answer: func(email string) (github.UserID, error) {
 		switch {
 		case down:
-			return 0, errors.New("directory down")
+			return 0, errDirectoryDown
 		case email == "alice@example.com":
 			return alice, nil
 		default:

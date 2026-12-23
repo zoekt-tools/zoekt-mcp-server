@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -83,22 +82,35 @@ type userErrorResponse struct {
 	UserError string `json:"userError"`
 }
 
+var (
+	errNoTools          = errors.New("at least one tool is required")
+	errReservedTool     = errors.New("reserved tool")
+	errDuplicateTool    = errors.New("duplicate tool")
+	errNotAdvertised    = errors.New("tool not advertised by /v1alpha1/tools")
+	errUnexpectedStatus = errors.New("unexpected status")
+	errBodyTooLarge     = errors.New("response body too large")
+	errRedirect         = errors.New("redirects are not allowed")
+	errNoSchema         = errors.New("input schema is required")
+	errExtensionPoints  = errors.New("invalid extension points")
+	errTrailingData     = errors.New("unexpected trailing data")
+)
+
 // Load discovers tools from a configured v1alpha1 HTTP+JSON plugin sidecar and
 // returns transport-neutral PluginTool registrations for the allowlisted tools.
 func Load(ctx context.Context, cfg config.Plugin, client *http.Client) ([]tools.PluginTool, error) {
-	if err := checkEndpoint(cfg.Endpoint); err != nil {
+	if err := config.CheckPluginEndpoint(cfg.Endpoint); err != nil {
 		return nil, fmt.Errorf("plugin %q: endpoint: %w", cfg.Name, err)
 	}
 	if len(cfg.Tools) == 0 {
-		return nil, fmt.Errorf("plugin %q: at least one tool is required", cfg.Name)
+		return nil, fmt.Errorf("plugin %q: %w", cfg.Name, errNoTools)
 	}
 	allowed := make(map[string]bool, len(cfg.Tools))
 	for _, name := range cfg.Tools {
 		if tools.IsReserved(tools.Tool(name)) {
-			return nil, fmt.Errorf("plugin %q: tool %q is reserved", cfg.Name, name)
+			return nil, fmt.Errorf("plugin %q: %w %q", cfg.Name, errReservedTool, name)
 		}
 		if allowed[name] {
-			return nil, fmt.Errorf("plugin %q: tool %q is listed twice", cfg.Name, name)
+			return nil, fmt.Errorf("plugin %q: %w %q", cfg.Name, errDuplicateTool, name)
 		}
 		allowed[name] = true
 	}
@@ -118,7 +130,7 @@ func Load(ctx context.Context, cfg config.Plugin, client *http.Client) ([]tools.
 	byName := make(map[string]toolDescriptor, len(cfg.Tools))
 	for _, d := range resp.Tools {
 		if seen[d.Name] {
-			return nil, fmt.Errorf("plugin %q: discover tools: duplicate tool %q", cfg.Name, d.Name)
+			return nil, fmt.Errorf("plugin %q: discover tools: %w %q", cfg.Name, errDuplicateTool, d.Name)
 		}
 		seen[d.Name] = true
 		if allowed[d.Name] {
@@ -130,7 +142,7 @@ func Load(ctx context.Context, cfg config.Plugin, client *http.Client) ([]tools.
 	for _, name := range cfg.Tools {
 		d, ok := byName[name]
 		if !ok {
-			return nil, fmt.Errorf("plugin %q: configured tool %q was not advertised by /v1alpha1/tools", cfg.Name, name)
+			return nil, fmt.Errorf("plugin %q: %w: %q", cfg.Name, errNotAdvertised, name)
 		}
 		schema, err := parseSchema(d.InputSchema)
 		if err != nil {
@@ -250,7 +262,7 @@ func (c *httpClient) discoverTools(ctx context.Context) (toolsResponse, error) {
 		return toolsResponse{}, err
 	}
 	if status != http.StatusOK {
-		return toolsResponse{}, fmt.Errorf("unexpected status %d", status)
+		return toolsResponse{}, fmt.Errorf("%w %d", errUnexpectedStatus, status)
 	}
 	var resp toolsResponse
 	if err := decodeStrict(body, &resp); err != nil {
@@ -278,10 +290,10 @@ func (c *httpClient) postJSON(ctx context.Context, call rpcCall, dst any) error 
 		if ue, ok := parseUserError(body); ok {
 			return tools.UserError(ue)
 		}
-		return fmt.Errorf("plugin %q: %s %s: unexpected status %d", c.name, call.op, call.tool, status)
+		return fmt.Errorf("plugin %q: %s %s: %w %d", c.name, call.op, call.tool, errUnexpectedStatus, status)
 	}
 	if status != http.StatusOK {
-		return fmt.Errorf("plugin %q: %s %s: unexpected status %d", c.name, call.op, call.tool, status)
+		return fmt.Errorf("plugin %q: %s %s: %w %d", c.name, call.op, call.tool, errUnexpectedStatus, status)
 	}
 	if err := decodeStrict(body, dst); err != nil {
 		return fmt.Errorf("plugin %q: %s %s: %w", c.name, call.op, call.tool, err)
@@ -296,7 +308,7 @@ func (c *httpClient) do(ctx context.Context, r httpRequest) ([]byte, int, error)
 	}
 	req, err := http.NewRequestWithContext(ctx, r.method, c.baseURL+r.path, bodyReader)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
 	if r.payload != nil {
@@ -304,16 +316,16 @@ func (c *httpClient) do(ctx context.Context, r httpRequest) ([]byte, int, error)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, fmt.Errorf("send request: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, r.maxBytes+1))
 	if err != nil {
-		return nil, resp.StatusCode, err
+		return nil, resp.StatusCode, fmt.Errorf("read response: %w", err)
 	}
 	if int64(len(data)) > r.maxBytes {
-		return nil, resp.StatusCode, fmt.Errorf("response body exceeds %d bytes", r.maxBytes)
+		return nil, resp.StatusCode, fmt.Errorf("%w: exceeds %d bytes", errBodyTooLarge, r.maxBytes)
 	}
 	return data, resp.StatusCode, nil
 }
@@ -324,28 +336,14 @@ func noRedirectClient(base *http.Client) *http.Client {
 		c = *base
 	}
 	c.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return errors.New("redirects are not allowed")
+		return errRedirect
 	}
 	return &c
 }
 
-func checkEndpoint(raw string) error {
-	if err := config.CheckEndpoint(raw); err != nil {
-		return err
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return err
-	}
-	if u.RawQuery != "" || u.Fragment != "" {
-		return errors.New("must not include a query or fragment")
-	}
-	return nil
-}
-
 func parseSchema(raw json.RawMessage) (*jsonschema.Schema, error) {
 	if len(bytes.TrimSpace(raw)) == 0 {
-		return nil, errors.New("input schema is required")
+		return nil, errNoSchema
 	}
 	var schema *jsonschema.Schema
 	if err := json.Unmarshal(raw, &schema); err != nil {
@@ -356,27 +354,27 @@ func parseSchema(raw json.RawMessage) (*jsonschema.Schema, error) {
 
 func parseExtensionPoints(points []tools.ExtensionPoint) (bool, error) {
 	if len(points) == 0 {
-		return false, errors.New("extension points must not be empty")
+		return false, fmt.Errorf("%w: must not be empty", errExtensionPoints)
 	}
 	var hasPreSearch, hasAnnotate bool
 	for _, ep := range points {
 		switch ep {
 		case tools.PreSearch:
 			if hasPreSearch {
-				return false, fmt.Errorf("duplicate extension point %q", ep)
+				return false, fmt.Errorf("%w: duplicate extension point %q", errExtensionPoints, ep)
 			}
 			hasPreSearch = true
 		case tools.Annotate:
 			if hasAnnotate {
-				return false, fmt.Errorf("duplicate extension point %q", ep)
+				return false, fmt.Errorf("%w: duplicate extension point %q", errExtensionPoints, ep)
 			}
 			hasAnnotate = true
 		default:
-			return false, fmt.Errorf("unknown extension point %q", ep)
+			return false, fmt.Errorf("%w: unknown extension point %q", errExtensionPoints, ep)
 		}
 	}
 	if !hasPreSearch {
-		return false, fmt.Errorf("extension points must include %q", tools.PreSearch)
+		return false, fmt.Errorf("%w: must include %q", errExtensionPoints, tools.PreSearch)
 	}
 	return hasAnnotate, nil
 }
@@ -388,7 +386,7 @@ func decodeStrict(body []byte, dst any) error {
 		return fmt.Errorf("decode json: %w", err)
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return errors.New("decode json: unexpected trailing data")
+		return fmt.Errorf("decode json: %w", errTrailingData)
 	}
 	return nil
 }

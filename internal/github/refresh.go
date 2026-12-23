@@ -58,7 +58,7 @@ func NewRefresher(ctx context.Context, cfg *config.GitHub, idx Index, hc *http.C
 	r := &Refresher{orgs: cfg.Orgs, every: cfg.Refresh, api: api, index: idx, logger: logger, now: time.Now}
 	switch {
 	case cfg.App != nil && cfg.Token != nil:
-		return nil, errors.New("github: only one of app or token may be set")
+		return nil, fmt.Errorf("%w: only one of app or token may be set", errConfig)
 	case cfg.App != nil:
 		if r.creds, err = newApp(ctx, cfg.App, api); err != nil {
 			return nil, err
@@ -70,7 +70,7 @@ func NewRefresher(ctx context.Context, cfg *config.GitHub, idx Index, hc *http.C
 		}
 		r.creds = token(t)
 	default:
-		return nil, errors.New("github: one of app or token is required")
+		return nil, fmt.Errorf("%w: one of app or token is required", errConfig)
 	}
 	r.grants.Store(&Grants{maxStale: cfg.MaxStale})
 	return r, nil
@@ -207,8 +207,10 @@ func (r *Refresher) readable(ctx context.Context, org, auth string) ([]string, [
 			var page struct {
 				Repositories []ghRepo `json:"repositories"`
 			}
-			err := json.Unmarshal(raw, &page)
-			return page.Repositories, err
+			if err := json.Unmarshal(raw, &page); err != nil {
+				return nil, fmt.Errorf("decode: %w", err)
+			}
+			return page.Repositories, nil
 		})
 	} else {
 		listed, err = list(ctx, r.api, auth, "/orgs/"+org+"/repos", url.Values{"type": {"all"}}, array[ghRepo])

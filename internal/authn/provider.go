@@ -38,6 +38,11 @@ type Provider struct {
 	fetched time.Time
 }
 
+var (
+	errMisconfigured = errors.New("identity.link is misconfigured")
+	errCodeRefused   = errors.New("token endpoint refused the code")
+)
+
 // NewProvider configures a web client for the selected identity provider.
 func NewProvider(cfg config.Authentication, clientID string, secret []byte, hc *http.Client, logger *slog.Logger) (*Provider, error) {
 	var aliases, domains []string
@@ -49,10 +54,10 @@ func NewProvider(cfg config.Authentication, clientID string, secret []byte, hc *
 		issuer, discovery, domains = cfg.OIDC.Issuer, discoveryURL(cfg.OIDC.Issuer), cfg.OIDC.AllowedDomains
 		jwksURL = cfg.OIDC.JWKSURL
 	default:
-		return nil, errors.New("identity.link: needs google or oidc authentication")
+		return nil, fmt.Errorf("%w: needs google or oidc authentication", errMisconfigured)
 	}
 	if len(domains) == 0 {
-		return nil, errors.New("identity.link: needs allowedDomains")
+		return nil, fmt.Errorf("%w: needs allowedDomains", errMisconfigured)
 	}
 	p := &Provider{
 		clientID:  clientID,
@@ -129,7 +134,7 @@ func (p *Provider) Exchange(ctx context.Context, code, verifier, redirectURI, no
 		return tools.Caller{}, fmt.Errorf("token endpoint answer: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK || answer.IDToken == "" {
-		return tools.Caller{}, fmt.Errorf("token endpoint refused the code: %d %s", resp.StatusCode, errorCode(answer.Error))
+		return tools.Caller{}, fmt.Errorf("%w: %d %s", errCodeRefused, resp.StatusCode, errorCode(answer.Error))
 	}
 	c, err := p.tokens.claims(ctx, answer.IDToken)
 	switch {

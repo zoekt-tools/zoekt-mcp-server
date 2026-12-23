@@ -60,7 +60,7 @@ func (l Limits) resolve() (Limits, error) {
 	pick := func(name string, v, def int) int {
 		switch {
 		case v < 0:
-			errs = append(errs, fmt.Errorf("tools: Limits.%s must not be negative", name))
+			errs = append(errs, fmt.Errorf("%w: Limits.%s must not be negative", errRegister, name))
 		case v == 0:
 			return def
 		}

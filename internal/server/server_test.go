@@ -39,6 +39,8 @@ const (
 	repo      = "github.com/example/backend"
 )
 
+var errToolResult = errors.New("tool error")
+
 type lockedBuffer struct {
 	mu sync.Mutex
 	b  bytes.Buffer
@@ -364,7 +366,7 @@ authentication: {none: {}}
 	go func() {
 		res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: string(tools.ListRepos), Arguments: map[string]any{"query": ""}})
 		if err == nil && res.IsError {
-			err = fmt.Errorf("tool error: %v", res.Content)
+			err = fmt.Errorf("%w: %v", errToolResult, res.Content)
 		}
 		called <- err
 	}()

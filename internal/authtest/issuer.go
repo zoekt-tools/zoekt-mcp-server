@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -231,10 +232,16 @@ func (i *Issuer) sign(method jwt.SigningMethod, claims jwt.MapClaims) (string, e
 	case jwt.SigningMethodES256:
 		t.Header["kid"], key = "ec-1", i.ec
 	default:
-		return "", fmt.Errorf("the issuer has no %s key", method.Alg())
+		return "", fmt.Errorf("%w: %s", errNoKey, method.Alg())
 	}
-	return t.SignedString(key)
+	s, err := t.SignedString(key)
+	if err != nil {
+		return "", fmt.Errorf("sign: %w", err)
+	}
+	return s, nil
 }
+
+var errNoKey = errors.New("the issuer has no key for this algorithm")
 
 func (i *Issuer) keySet() any {
 	i.mu.Lock()
