@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -629,91 +630,7 @@ func TestPluginToolOverHTTP(t *testing.T) {
 	t.Parallel()
 	const commit = "0123456789abcdef0123456789abcdef01234567"
 	fileContent := []byte("package backend\n\nfunc HandleAuth() {}\n")
-	authIdx := bytes.Index(fileContent, []byte("HandleAuth"))
-
-	var pluginCalls int
-	var mu sync.Mutex
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1alpha1/tools", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{
-			"tools": [
-				{
-					"name": "hidden_tool",
-					"title": "Hidden",
-					"description": "Not allowlisted.",
-					"inputSchema": {
-						"type": "object",
-						"properties": {"repo": {"type": "string"}},
-						"required": ["repo"]
-					},
-					"repoArg": "repo",
-					"extensionPoints": ["pre_search"]
-				},
-				{
-					"name": "semantic_search",
-					"title": "Semantic search",
-					"description": "Find semantically relevant files.",
-					"inputSchema": {
-						"type": "object",
-						"properties": {
-							"repo": {"type": "string"},
-							"query": {"type": "string"}
-						},
-						"required": ["repo", "query"]
-					},
-					"repoArg": "repo",
-					"extensionPoints": ["pre_search", "annotate"]
-				}
-			]
-		}`))
-	})
-	mux.HandleFunc("POST /v1alpha1/pre-search", func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		pluginCalls++
-		mu.Unlock()
-		var body struct {
-			Arguments struct {
-				Query string `json:"query"`
-			} `json:"arguments"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if body.Arguments.Query == "bad" {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"userError":"query is too vague"}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{
-			"paths": ["auth.go"],
-			"notes": ["ranked by embeddings"]
-		}`))
-	})
-	mux.HandleFunc("POST /v1alpha1/annotate", func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Files []struct {
-				Path   string `json:"path"`
-				SHA256 string `json:"sha256"`
-				Size   int    `json:"size"`
-			} `json:"files"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			http.Error(w, "unexpected annotate payload", http.StatusBadRequest)
-			return
-		}
-		isExpectedFile := len(body.Files) == 1 && body.Files[0].Path == "auth.go" && body.Files[0].Size == len(fileContent)
-		if !isExpectedFile {
-			http.Error(w, "unexpected annotate payload", http.StatusBadRequest)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"annotations":{"auth.go":[{"start":%d,"end":%d,"kind":"def"}]}}`, authIdx, authIdx+len("HandleAuth"))
-	})
-	sidecar := httptest.NewServer(mux)
-	t.Cleanup(sidecar.Close)
+	sidecarURL, pluginCalls := semanticSidecar(t, fileContent)
 
 	ti := authtest.ServeTokeninfo(t, clientID)
 	yaml := fmt.Sprintf(`
@@ -735,7 +652,7 @@ plugins:
   - name: semantic
     endpoint: %q
     tools: [semantic_search]
-`, publicURL, clientID, authtest.AllowedDomain, ti.URL, authtest.ValidEmail, sidecar.URL)
+`, publicURL, clientID, authtest.AllowedDomain, ti.URL, authtest.ValidEmail, sidecarURL)
 
 	f := newServer(t, yaml)
 	f.zoekt.OnList = func(query.Q) (*zoekt.RepoList, error) {
@@ -799,9 +716,7 @@ plugins:
 	if len(audit) != 2 || audit[0]["tool"] != "semantic_search" || audit[0]["outcome"] != "ok" || audit[1]["outcome"] != "tool_error" {
 		t.Errorf("audit = %v", audit)
 	}
-	mu.Lock()
-	calls := pluginCalls
-	mu.Unlock()
+	calls := pluginCalls.Load()
 	if calls != 2 {
 		t.Errorf("plugin /v1alpha1/pre-search count = %d, want 2", calls)
 	}
@@ -820,13 +735,99 @@ plugins:
 	if tc, _ := res.Content[0].(*mcp.TextContent); !strings.Contains(tc.Text, "access denied") {
 		t.Errorf("denied text = %q, want access denied", tc.Text)
 	}
-	mu.Lock()
-	afterDenyCalls := pluginCalls
-	mu.Unlock()
+	afterDenyCalls := pluginCalls.Load()
 	if afterDenyCalls != calls {
 		t.Errorf("denied call reached plugin sidecar (%d -> %d)", calls, afterDenyCalls)
 	}
 	if lines := denied.audit.lines(t); len(lines) != 1 || lines[0]["tool"] != "semantic_search" || lines[0]["outcome"] != "denied" {
 		t.Errorf("denied audit = %v", lines)
 	}
+}
+
+// semanticSidecar serves a plugin that offers semantic_search and an
+// unlisted hidden_tool, and counts its pre-search calls.
+func semanticSidecar(t *testing.T, fileContent []byte) (string, *atomic.Int64) {
+	t.Helper()
+	authIdx := bytes.Index(fileContent, []byte("HandleAuth"))
+	var calls atomic.Int64
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1alpha1/tools", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"tools": [
+				{
+					"name": "hidden_tool",
+					"title": "Hidden",
+					"description": "Not allowlisted.",
+					"inputSchema": {
+						"type": "object",
+						"properties": {"repo": {"type": "string"}},
+						"required": ["repo"]
+					},
+					"repoArg": "repo",
+					"extensionPoints": ["pre_search"]
+				},
+				{
+					"name": "semantic_search",
+					"title": "Semantic search",
+					"description": "Find semantically relevant files.",
+					"inputSchema": {
+						"type": "object",
+						"properties": {
+							"repo": {"type": "string"},
+							"query": {"type": "string"}
+						},
+						"required": ["repo", "query"]
+					},
+					"repoArg": "repo",
+					"extensionPoints": ["pre_search", "annotate"]
+				}
+			]
+		}`))
+	})
+	mux.HandleFunc("POST /v1alpha1/pre-search", func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var body struct {
+			Arguments struct {
+				Query string `json:"query"`
+			} `json:"arguments"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if body.Arguments.Query == "bad" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"userError":"query is too vague"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{
+			"paths": ["auth.go"],
+			"notes": ["ranked by embeddings"]
+		}`))
+	})
+	mux.HandleFunc("POST /v1alpha1/annotate", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Files []struct {
+				Path   string `json:"path"`
+				SHA256 string `json:"sha256"`
+				Size   int    `json:"size"`
+			} `json:"files"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, "unexpected annotate payload", http.StatusBadRequest)
+			return
+		}
+		isExpectedFile := len(body.Files) == 1 && body.Files[0].Path == "auth.go" && body.Files[0].Size == len(fileContent)
+		if !isExpectedFile {
+			http.Error(w, "unexpected annotate payload", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"annotations":{"auth.go":[{"start":%d,"end":%d,"kind":"def"}]}}`, authIdx, authIdx+len("HandleAuth"))
+	})
+	sidecar := httptest.NewServer(mux)
+	t.Cleanup(sidecar.Close)
+	return sidecar.URL, &calls
 }

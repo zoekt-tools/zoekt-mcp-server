@@ -15,18 +15,16 @@ linters:
 
     # Existing code still violates these. Each one leaves this list together
     # with its fixes.
-    - cyclop
-    - funlen
-    - gocognit
-    - gocyclo
     - lll
-    - maintidx
     - nlreturn
     - noinlineerr
     - varnamelen
     - wsl_v5
 
   settings:
+    cyclop:
+      # The default 10 counts every `if err != nil`; 15 matches gocyclo's common Go threshold.
+      max-complexity: 15
     depguard:
       rules:
         main:
@@ -85,6 +83,12 @@ linters:
         linters:
           - gochecknoglobals
           - goconst
+      # Table-driven tests are long, and sequential assertions inflate
+      # cyclomatic counts without nesting; gocognit still covers tests.
+      - path: _test\.go
+        linters:
+          - cyclop
+          - funlen
       # Fixtures for tests, whose literals are test data rather than policy.
       - path: ^internal/(authtest|fakezoekt|gcstest|githubtest)/
         linters:

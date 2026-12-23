@@ -197,60 +197,100 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.requests = append(s.requests, r.Method+" "+r.URL.RequestURI())
+	if s.serveFault(w, r) {
+		return
+	}
+	switch r.URL.Path {
+	case "/login/oauth/authorize":
+		s.authorizeUser(w, r)
+	case "/login/oauth/access_token":
+		s.userAccessToken(w, r)
+	default:
+		s.api(w, r)
+	}
+}
+
+func (s *Server) serveFault(w http.ResponseWriter, r *http.Request) bool {
 	for prefix, f := range s.faults {
 		if strings.HasPrefix(r.URL.Path, prefix) {
 			maps.Copy(w.Header(), f.Header)
 			w.WriteHeader(f.Status)
 			_, _ = w.Write([]byte(f.Body))
-			return
+			return true
 		}
 	}
-	switch r.URL.Path {
-	case "/login/oauth/authorize":
-		s.authorizeUser(w, r)
-		return
-	case "/login/oauth/access_token":
-		s.userAccessToken(w, r)
-		return
-	}
+	return false
+}
+
+func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("X-Github-Api-Version") == "" {
 		fail(w, http.StatusBadRequest, "X-GitHub-Api-Version is required")
 		return
 	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	switch {
-	case r.Method == http.MethodGet && len(parts) == 3 && parts[0] == "orgs" && parts[2] == "installation":
-		s.installation(w, r, parts[1])
-	case r.Method == http.MethodPost && len(parts) == 4 && parts[0] == "app" && parts[1] == "installations" && parts[3] == "access_tokens":
+	case r.Method == http.MethodGet:
+		s.apiGet(w, r, parts)
+	case r.Method == http.MethodPost && matchPath(parts, "app", "installations", "*", "access_tokens"):
 		s.accessToken(w, r, parts[2])
-	case r.Method == http.MethodGet && r.URL.Path == "/installation/repositories":
-		org, ok := s.installationOrg(r)
-		if !ok {
-			fail(w, http.StatusUnauthorized, "Bad credentials")
-			return
-		}
-		repos := s.repos(org)
-		page, ok := s.page(w, r, len(repos))
-		if ok {
-			writeJSON(w, map[string]any{"total_count": len(repos), "repositories": repos[page.lo:page.hi]})
-		}
-	case r.Method == http.MethodGet && len(parts) >= 2 && parts[0] == "orgs":
-		s.org(w, r, parts[1], parts[2:])
-	case r.Method == http.MethodGet && len(parts) == 4 && parts[0] == "repos" && parts[3] == "collaborators":
-		s.collaborators(w, r, parts[1], parts[2])
-	case r.Method == http.MethodGet && r.URL.Path == "/user":
-		raw, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		u, ok := s.userTokens[raw]
-		if !ok {
-			fail(w, http.StatusUnauthorized, "Bad credentials")
-			return
-		}
-		writeJSON(w, map[string]any{"id": u.ID, "login": u.Login, "type": "User"})
-	case r.Method == http.MethodDelete && len(parts) == 3 && parts[0] == "applications" && parts[2] == "token":
+	case r.Method == http.MethodDelete && matchPath(parts, "applications", "*", "token"):
 		s.revoke(w, r, parts[1])
 	default:
 		fail(w, http.StatusNotFound, "Not Found")
 	}
+}
+
+func (s *Server) apiGet(w http.ResponseWriter, r *http.Request, parts []string) {
+	switch {
+	case matchPath(parts, "orgs", "*", "installation"):
+		s.installation(w, r, parts[1])
+	case r.URL.Path == "/installation/repositories":
+		s.installationRepositories(w, r)
+	case len(parts) >= 2 && parts[0] == "orgs":
+		s.org(w, r, parts[1], parts[2:])
+	case matchPath(parts, "repos", "*", "*", "collaborators"):
+		s.collaborators(w, r, parts[1], parts[2])
+	case r.URL.Path == "/user":
+		s.user(w, r)
+	default:
+		fail(w, http.StatusNotFound, "Not Found")
+	}
+}
+
+// matchPath reports whether parts has the segments of pattern, where *
+// matches any segment.
+func matchPath(parts []string, pattern ...string) bool {
+	if len(parts) != len(pattern) {
+		return false
+	}
+	for i, p := range pattern {
+		if p != "*" && p != parts[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) installationRepositories(w http.ResponseWriter, r *http.Request) {
+	org, ok := s.installationOrg(r)
+	if !ok {
+		fail(w, http.StatusUnauthorized, "Bad credentials")
+		return
+	}
+	repos := s.repos(org)
+	if page, ok := s.page(w, r, len(repos)); ok {
+		writeJSON(w, map[string]any{"total_count": len(repos), "repositories": repos[page.lo:page.hi]})
+	}
+}
+
+func (s *Server) user(w http.ResponseWriter, r *http.Request) {
+	raw, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	u, ok := s.userTokens[raw]
+	if !ok {
+		fail(w, http.StatusUnauthorized, "Bad credentials")
+		return
+	}
+	writeJSON(w, map[string]any{"id": u.ID, "login": u.Login, "type": "User"})
 }
 
 func (s *Server) appJWT(r *http.Request) bool {

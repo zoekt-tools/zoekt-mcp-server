@@ -142,26 +142,8 @@ func (v View) SearchFiles(ctx context.Context, req FileSearchRequest, w Want) (H
 		return Hits{}, nil
 	}
 
-	parts := []query.Q{
-		query.NewRepoSet(req.HEAD.Repo),
-		defaultBranch(),
-		&query.FileNameSet{Set: pathSet},
-	}
-	if req.Query != "" {
-		parts = append(parts, kw.expr)
-	}
-	q := query.NewAnd(parts...)
-
-	limit := w.Files
-	if limit <= 0 {
-		limit = maxPluginHits
-	}
-	if req.MaxFiles > 0 {
-		limit = min(limit, req.MaxFiles)
-	}
-	limit = min(limit, maxPluginHits)
-
-	res, err := v.search(ctx, q, zoekt.SearchOptions{
+	limit := fileSearchLimit(w.Files, req.MaxFiles)
+	res, err := v.search(ctx, fileSearchQuery(req.HEAD.Repo, pathSet, kw), zoekt.SearchOptions{
 		Whole:                req.Annotate != nil,
 		MaxDocDisplayCount:   limit,
 		MaxMatchDisplayCount: w.Matches,
@@ -171,12 +153,8 @@ func (v View) SearchFiles(ctx context.Context, req FileSearchRequest, w Want) (H
 		return Hits{}, err
 	}
 
-	repos, err := v.list(ctx, query.NewRepoSet(req.HEAD.Repo))
-	if err != nil {
+	if err := v.stillHEAD(ctx, req.HEAD); err != nil {
 		return Hits{}, err
-	}
-	if commit, ok := resolveHEAD(repos, req.HEAD.Repo); !ok || commit != req.HEAD.Commit {
-		return Hits{}, ErrNotFound
 	}
 
 	err = verifyFileSearchResult(
@@ -201,6 +179,44 @@ func (v View) SearchFiles(ctx context.Context, req FileSearchRequest, w Want) (H
 		}
 	}
 	return h, nil
+}
+
+// fileSearchQuery restricts kw, which is empty without a query, to paths at
+// the indexed HEAD of repo.
+func fileSearchQuery(repo string, paths map[string]struct{}, kw Keyword) query.Q {
+	parts := []query.Q{
+		query.NewRepoSet(repo),
+		defaultBranch(),
+		&query.FileNameSet{Set: paths},
+	}
+	if kw.expr != nil {
+		parts = append(parts, kw.expr)
+	}
+	return query.NewAnd(parts...)
+}
+
+func fileSearchLimit(wantFiles, maxFiles int) int {
+	limit := wantFiles
+	if limit <= 0 {
+		limit = maxPluginHits
+	}
+	if maxFiles > 0 {
+		limit = min(limit, maxFiles)
+	}
+	return min(limit, maxPluginHits)
+}
+
+// stillHEAD checks after a search that head is still the indexed HEAD, so the
+// results cannot come from a newer commit.
+func (v View) stillHEAD(ctx context.Context, head IndexedHEAD) error {
+	repos, err := v.list(ctx, query.NewRepoSet(head.Repo))
+	if err != nil {
+		return err
+	}
+	if commit, ok := resolveHEAD(repos, head.Repo); !ok || commit != head.Commit {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func resolveHEAD(repos []Repo, repo string) (string, bool) {

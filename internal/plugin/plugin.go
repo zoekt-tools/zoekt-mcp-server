@@ -101,18 +101,9 @@ func Load(ctx context.Context, cfg config.Plugin, client *http.Client) ([]tools.
 	if err := config.CheckPluginEndpoint(cfg.Endpoint); err != nil {
 		return nil, fmt.Errorf("plugin %q: endpoint: %w", cfg.Name, err)
 	}
-	if len(cfg.Tools) == 0 {
-		return nil, fmt.Errorf("plugin %q: %w", cfg.Name, errNoTools)
-	}
-	allowed := make(map[string]bool, len(cfg.Tools))
-	for _, name := range cfg.Tools {
-		if tools.IsReserved(tools.Tool(name)) {
-			return nil, fmt.Errorf("plugin %q: %w %q", cfg.Name, errReservedTool, name)
-		}
-		if allowed[name] {
-			return nil, fmt.Errorf("plugin %q: %w %q", cfg.Name, errDuplicateTool, name)
-		}
-		allowed[name] = true
+	allowed, err := allowlist(cfg)
+	if err != nil {
+		return nil, err
 	}
 
 	c := &httpClient{
@@ -144,32 +135,30 @@ func Load(ctx context.Context, cfg config.Plugin, client *http.Client) ([]tools.
 		if !ok {
 			return nil, fmt.Errorf("plugin %q: %w: %q", cfg.Name, errNotAdvertised, name)
 		}
-		schema, err := parseSchema(d.InputSchema)
+		pt, err := c.pluginTool(d)
 		if err != nil {
-			return nil, fmt.Errorf("plugin %q: tool %q: %w", cfg.Name, name, err)
-		}
-		hasAnnotate, err := parseExtensionPoints(d.ExtensionPoints)
-		if err != nil {
-			return nil, fmt.Errorf("plugin %q: tool %q: %w", cfg.Name, name, err)
-		}
-		pt := tools.PluginTool{
-			Name:        tools.Tool(d.Name),
-			Title:       d.Title,
-			Description: d.Description,
-			InputSchema: schema,
-			RepoArg:     d.RepoArg,
-			RevisionArg: d.RevisionArg,
-			PreSearch:   c,
-		}
-		if hasAnnotate {
-			pt.Annotate = c
-		}
-		if err := pt.Validate(); err != nil {
 			return nil, fmt.Errorf("plugin %q: tool %q: %w", cfg.Name, name, err)
 		}
 		out = append(out, pt)
 	}
 	return out, nil
+}
+
+func allowlist(cfg config.Plugin) (map[string]bool, error) {
+	if len(cfg.Tools) == 0 {
+		return nil, fmt.Errorf("plugin %q: %w", cfg.Name, errNoTools)
+	}
+	allowed := make(map[string]bool, len(cfg.Tools))
+	for _, name := range cfg.Tools {
+		if tools.IsReserved(tools.Tool(name)) {
+			return nil, fmt.Errorf("plugin %q: %w %q", cfg.Name, errReservedTool, name)
+		}
+		if allowed[name] {
+			return nil, fmt.Errorf("plugin %q: %w %q", cfg.Name, errDuplicateTool, name)
+		}
+		allowed[name] = true
+	}
+	return allowed, nil
 }
 
 type httpClient struct {
@@ -250,6 +239,33 @@ func (c *httpClient) Annotate(ctx context.Context, req tools.AnnotateRequest) (m
 		out[path] = annotations
 	}
 	return out, nil
+}
+
+func (c *httpClient) pluginTool(d toolDescriptor) (tools.PluginTool, error) {
+	schema, err := parseSchema(d.InputSchema)
+	if err != nil {
+		return tools.PluginTool{}, err
+	}
+	hasAnnotate, err := parseExtensionPoints(d.ExtensionPoints)
+	if err != nil {
+		return tools.PluginTool{}, err
+	}
+	pt := tools.PluginTool{
+		Name:        tools.Tool(d.Name),
+		Title:       d.Title,
+		Description: d.Description,
+		InputSchema: schema,
+		RepoArg:     d.RepoArg,
+		RevisionArg: d.RevisionArg,
+		PreSearch:   c,
+	}
+	if hasAnnotate {
+		pt.Annotate = c
+	}
+	if err := pt.Validate(); err != nil {
+		return tools.PluginTool{}, err
+	}
+	return pt, nil
 }
 
 func (c *httpClient) discoverTools(ctx context.Context) (toolsResponse, error) {

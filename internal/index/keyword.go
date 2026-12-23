@@ -93,8 +93,39 @@ func ParseKeyword(text string) (Keyword, error) {
 	if err != nil {
 		return Keyword{}, err
 	}
-	var k Keyword
-	caseSensitive := false
+	kept, g, err := takeGlobals(toks)
+	if err != nil {
+		return Keyword{}, err
+	}
+	p := parser{toks: kept, caseSensitive: g.caseSensitive, symbols: g.symbols}
+	expr, err := p.or(false)
+	if err != nil {
+		return Keyword{}, err
+	}
+	if p.pos < len(p.toks) {
+		return Keyword{}, queryError("unexpected )")
+	}
+	if expr == nil {
+		return Keyword{}, queryError("the query has no search terms or filters")
+	}
+	if g.rev != "" && len(p.repos) == 0 {
+		return Keyword{}, queryError(`rev: needs a repo: filter, as in repo:^github\.com/org/name$ rev:HEAD`)
+	}
+	return Keyword{expr: expr, repos: p.repos, rev: g.rev, count: g.count, symbols: g.symbols}, nil
+}
+
+// globals are the settings of the global filters.
+type globals struct {
+	caseSensitive bool
+	count         int
+	rev           string
+	symbols       bool
+}
+
+// takeGlobals removes the global filters from toks, which it reuses, and
+// returns the rest with their settings.
+func takeGlobals(toks []token) ([]token, globals, error) {
+	var g globals
 	seen := map[string]bool{}
 	depth := 0
 	kept := toks[:0]
@@ -111,58 +142,50 @@ func ParseKeyword(text string) (Keyword, error) {
 			continue
 		}
 		if depth > 0 || (i > 0 && toks[i-1].kind == tNot) {
-			return Keyword{}, queryError("%s: applies to the whole query, so it cannot be inside parentheses or negated", t.key)
+			return nil, globals{}, queryError("%s: applies to the whole query, so it cannot be inside parentheses or negated", t.key)
 		}
 		if seen[t.key] {
-			return Keyword{}, queryError("%s: appears twice", t.key)
+			return nil, globals{}, queryError("%s: appears twice", t.key)
 		}
 		seen[t.key] = true
-		switch t.key {
-		case keyCase:
-			switch strings.ToLower(t.value) {
-			case "yes":
-				caseSensitive = true
-			case "no":
-			default:
-				return Keyword{}, queryError("case: takes yes or no, not %q", t.value)
-			}
-		case keyCount:
-			n, err := strconv.Atoi(t.value)
-			switch {
-			case strings.EqualFold(t.value, "all"):
-				n = CountAll
-			case err != nil || n < 1:
-				return Keyword{}, queryError("count: takes a positive number or all, not %q", t.value)
-			}
-			k.count = n
-		case keyRev:
-			k.rev = t.value
-		case keyType:
-			switch strings.ToLower(t.value) {
-			case "symbol":
-				k.symbols = true
-			case keyFile:
-			default:
-				return Keyword{}, queryError("type: takes symbol or file, not %s; the index holds no commits or diffs", t.value)
-			}
+		if err := g.set(t); err != nil {
+			return nil, globals{}, err
 		}
 	}
-	p := parser{toks: kept, caseSensitive: caseSensitive, symbols: k.symbols}
-	expr, err := p.or(false)
-	if err != nil {
-		return Keyword{}, err
+	return kept, g, nil
+}
+
+func (g *globals) set(t token) error {
+	switch t.key {
+	case keyCase:
+		switch strings.ToLower(t.value) {
+		case "yes":
+			g.caseSensitive = true
+		case "no":
+		default:
+			return queryError("case: takes yes or no, not %q", t.value)
+		}
+	case keyCount:
+		n, err := strconv.Atoi(t.value)
+		switch {
+		case strings.EqualFold(t.value, "all"):
+			n = CountAll
+		case err != nil || n < 1:
+			return queryError("count: takes a positive number or all, not %q", t.value)
+		}
+		g.count = n
+	case keyRev:
+		g.rev = t.value
+	case keyType:
+		switch strings.ToLower(t.value) {
+		case "symbol":
+			g.symbols = true
+		case keyFile:
+		default:
+			return queryError("type: takes symbol or file, not %s; the index holds no commits or diffs", t.value)
+		}
 	}
-	if p.pos < len(p.toks) {
-		return Keyword{}, queryError("unexpected )")
-	}
-	if expr == nil {
-		return Keyword{}, queryError("the query has no search terms or filters")
-	}
-	if k.rev != "" && len(p.repos) == 0 {
-		return Keyword{}, queryError(`rev: needs a repo: filter, as in repo:^github\.com/org/name$ rev:HEAD`)
-	}
-	k.expr, k.repos = expr, p.repos
-	return k, nil
+	return nil
 }
 
 func queryError(format string, args ...any) *QueryError {
@@ -330,17 +353,7 @@ func atom(core string, delimited bool) (token, error) {
 		key, value := strings.ToLower(prefix[:len(prefix)-1]), core[len(prefix):]
 		switch {
 		case slices.Contains(filterKeys(), key):
-			if strings.HasPrefix(value, `"`) {
-				v, err := unquote(value)
-				if err != nil {
-					return token{}, err
-				}
-				value = v
-			}
-			if value == "" {
-				return token{}, queryError("%s: needs a value", key)
-			}
-			return token{kind: tAtom, atom: aFilter, key: key, value: value}, nil
+			return filterToken(key, value)
 		case !strings.HasPrefix(value, ":") && !strings.HasPrefix(value, "/"):
 			return token{}, queryError(`unknown filter %s: (supported: %s:). To search for the text, quote it, as in "%s"`,
 				key, strings.Join(filterKeys(), ":, "), strings.ReplaceAll(core, `"`, `\"`))
@@ -360,6 +373,20 @@ func atom(core string, delimited bool) (token, error) {
 		return token{kind: tAtom, atom: aRegex, value: core[1 : len(core)-1]}, nil
 	}
 	return token{kind: tAtom, atom: aLiteral, value: core}, nil
+}
+
+func filterToken(key, value string) (token, error) {
+	if strings.HasPrefix(value, `"`) {
+		v, err := unquote(value)
+		if err != nil {
+			return token{}, err
+		}
+		value = v
+	}
+	if value == "" {
+		return token{}, queryError("%s: needs a value", key)
+	}
+	return token{kind: tAtom, atom: aFilter, key: key, value: value}, nil
 }
 
 // unquote reads a whole quoted string, where a backslash takes the next

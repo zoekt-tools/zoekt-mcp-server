@@ -287,22 +287,11 @@ func (i *Issuer) authorize(w http.ResponseWriter, r *http.Request) {
 }
 
 func (i *Issuer) token(w http.ResponseWriter, r *http.Request) {
-	tokenError := func(status int, code string) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		writeJSON(w, map[string]string{"error": code})
-	}
 	if r.Method != http.MethodPost || r.ParseForm() != nil || r.PostForm.Get("grant_type") != "authorization_code" {
-		tokenError(http.StatusBadRequest, "invalid_request")
+		tokenError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
-	id, secret, ok := r.BasicAuth()
-	if ok {
-		id, _ = url.QueryUnescape(id)
-		secret, _ = url.QueryUnescape(secret)
-	} else {
-		id, secret = r.PostForm.Get("client_id"), r.PostForm.Get("client_secret")
-	}
+	id, secret := clientCredentials(r)
 	code := r.PostForm.Get("code")
 	i.mu.Lock()
 	want, known := i.clients[id]
@@ -311,13 +300,13 @@ func (i *Issuer) token(w http.ResponseWriter, r *http.Request) {
 	tamper := i.tamper
 	i.mu.Unlock()
 	if !known || subtle.ConstantTimeCompare([]byte(secret), []byte(want)) != 1 {
-		tokenError(http.StatusUnauthorized, "invalid_client")
+		tokenError(w, http.StatusUnauthorized, "invalid_client")
 		return
 	}
 	sum := sha256.Sum256([]byte(r.PostForm.Get("code_verifier")))
 	if !found || c.clientID != id || c.redirectURI != r.PostForm.Get("redirect_uri") || time.Now().After(c.expires) ||
 		base64.RawURLEncoding.EncodeToString(sum[:]) != c.challenge {
-		tokenError(http.StatusBadRequest, "invalid_grant")
+		tokenError(w, http.StatusBadRequest, "invalid_grant")
 		return
 	}
 	claims := i.Claims(id)
@@ -330,7 +319,7 @@ func (i *Issuer) token(w http.ResponseWriter, r *http.Request) {
 	}
 	idToken, err := i.sign(jwt.SigningMethodRS256, claims)
 	if err != nil {
-		tokenError(http.StatusInternalServerError, "server_error")
+		tokenError(w, http.StatusInternalServerError, "server_error")
 		return
 	}
 	access := randomString("access-")
@@ -340,6 +329,24 @@ func (i *Issuer) token(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": 3600, "id_token": idToken})
+}
+
+// clientCredentials reads client_secret_basic, falling back to
+// client_secret_post.
+func clientCredentials(r *http.Request) (string, string) {
+	id, secret, ok := r.BasicAuth()
+	if !ok {
+		return r.PostForm.Get("client_id"), r.PostForm.Get("client_secret")
+	}
+	id, _ = url.QueryUnescape(id)
+	secret, _ = url.QueryUnescape(secret)
+	return id, secret
+}
+
+func tokenError(w http.ResponseWriter, status int, code string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	writeJSON(w, map[string]string{"error": code})
 }
 
 func randomString(prefix string) string {

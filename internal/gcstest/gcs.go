@@ -157,35 +157,57 @@ func (s *Server) storage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parts := strings.Split(strings.TrimPrefix(r.URL.EscapedPath(), "/"), "/")
-	q := r.URL.Query()
 	switch {
-	case r.Method == http.MethodGet && len(parts) == 6 && parts[0] == "storage" && parts[1] == "v1" && parts[2] == "b" && parts[4] == "o":
-		if q.Get("alt") != "media" {
-			fail(w, http.StatusBadRequest, "this fake serves only alt=media")
-			return
-		}
-		bucket, err1 := url.PathUnescape(parts[3])
-		name, err2 := url.PathUnescape(parts[5])
-		if err1 != nil || err2 != nil {
-			fail(w, http.StatusBadRequest, "bad path")
-			return
-		}
-		s.download(w, r, bucket+"/"+name, f.Delay)
-	case r.Method == http.MethodPost && len(parts) == 6 && parts[0] == "upload" && parts[1] == "storage" && parts[2] == "v1" && parts[3] == "b" && parts[5] == "o":
-		if q.Get("uploadType") != "media" || q.Get("name") == "" {
-			fail(w, http.StatusBadRequest, "this fake serves only uploadType=media with a name")
-			return
-		}
-		bucket, err := url.PathUnescape(parts[4])
-		if err != nil {
-			fail(w, http.StatusBadRequest, "bad path")
-			return
-		}
-		if wait(r, f.Delay) {
-			s.upload(w, r, bucket, q.Get("name"), q)
-		}
+	case r.Method == http.MethodGet && matchPath(parts, "storage", "v1", "b", "*", "o", "*"):
+		s.serveDownload(w, r, parts[3], parts[5], f.Delay)
+	case r.Method == http.MethodPost && matchPath(parts, "upload", "storage", "v1", "b", "*", "o"):
+		s.serveUpload(w, r, parts[4], f.Delay)
 	default:
 		fail(w, http.StatusNotFound, "Not Found")
+	}
+}
+
+// matchPath reports whether parts has the segments of pattern, where *
+// matches any segment.
+func matchPath(parts []string, pattern ...string) bool {
+	if len(parts) != len(pattern) {
+		return false
+	}
+	for i, p := range pattern {
+		if p != "*" && p != parts[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) serveDownload(w http.ResponseWriter, r *http.Request, rawBucket, rawName string, delay time.Duration) {
+	if r.URL.Query().Get("alt") != "media" {
+		fail(w, http.StatusBadRequest, "this fake serves only alt=media")
+		return
+	}
+	bucket, err1 := url.PathUnescape(rawBucket)
+	name, err2 := url.PathUnescape(rawName)
+	if err1 != nil || err2 != nil {
+		fail(w, http.StatusBadRequest, "bad path")
+		return
+	}
+	s.download(w, r, bucket+"/"+name, delay)
+}
+
+func (s *Server) serveUpload(w http.ResponseWriter, r *http.Request, rawBucket string, delay time.Duration) {
+	q := r.URL.Query()
+	if q.Get("uploadType") != "media" || q.Get("name") == "" {
+		fail(w, http.StatusBadRequest, "this fake serves only uploadType=media with a name")
+		return
+	}
+	bucket, err := url.PathUnescape(rawBucket)
+	if err != nil {
+		fail(w, http.StatusBadRequest, "bad path")
+		return
+	}
+	if wait(r, delay) {
+		s.upload(w, r, bucket, q.Get("name"), q)
 	}
 }
 

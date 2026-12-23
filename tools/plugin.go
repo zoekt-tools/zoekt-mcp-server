@@ -222,20 +222,9 @@ func (p pluginRunner) run(ctx context.Context, c call, args json.RawMessage) (re
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		args = json.RawMessage("{}")
 	}
-	var m map[string]any
-	if err := json.Unmarshal(args, &m); err != nil {
-		return reply{}, fixable("invalid arguments: want a JSON object")
-	}
-	if err := p.resolved.Validate(m); err != nil {
-		return reply{}, fixable("invalid arguments: %v", err)
-	}
-	repo, _ := m[p.tool.RepoArg].(string)
-	if strings.TrimSpace(repo) == "" {
-		return reply{}, fixable("%s is required", p.tool.RepoArg)
-	}
-	var revision string
-	if p.tool.RevisionArg != "" {
-		revision, _ = m[p.tool.RevisionArg].(string)
+	repo, revision, err := p.repoArgs(args)
+	if err != nil {
+		return reply{}, err
 	}
 
 	head, err := c.index.HEAD(ctx, repo, revision)
@@ -255,6 +244,45 @@ func (p pluginRunner) run(ctx context.Context, c call, args json.RawMessage) (re
 		return reply{}, err
 	}
 
+	req := p.fileSearchRequest(head, args, res)
+	hits, err := c.index.SearchFiles(ctx, req, index.Want{Files: c.limits.Files, ContextLines: contextLines})
+	if errors.Is(err, index.ErrNotFound) {
+		return reply{}, fixable("the indexed HEAD of %s changed during the search; retry the call", echo(head.Repo))
+	}
+	if err != nil {
+		return reply{}, err
+	}
+
+	notes := pluginNotes(res.Partial, res.Notes)
+	out := renderHits(hits, c.limits, c.limits.MatchesPerFile, notes...)
+	if res.Partial {
+		out.facts.Truncated = true
+	}
+	return out, nil
+}
+
+// repoArgs validates args against the tool's schema and returns its
+// repository and revision arguments.
+func (p pluginRunner) repoArgs(args json.RawMessage) (string, string, error) {
+	var m map[string]any
+	if err := json.Unmarshal(args, &m); err != nil {
+		return "", "", fixable("invalid arguments: want a JSON object")
+	}
+	if err := p.resolved.Validate(m); err != nil {
+		return "", "", fixable("invalid arguments: %v", err)
+	}
+	repo, _ := m[p.tool.RepoArg].(string)
+	if strings.TrimSpace(repo) == "" {
+		return "", "", fixable("%s is required", p.tool.RepoArg)
+	}
+	var revision string
+	if p.tool.RevisionArg != "" {
+		revision, _ = m[p.tool.RevisionArg].(string)
+	}
+	return repo, revision, nil
+}
+
+func (p pluginRunner) fileSearchRequest(head index.IndexedHEAD, args json.RawMessage, res PreSearchResult) index.FileSearchRequest {
 	req := index.FileSearchRequest{
 		HEAD:     head,
 		Paths:    res.Paths,
@@ -271,21 +299,7 @@ func (p pluginRunner) run(ctx context.Context, c call, args json.RawMessage) (re
 			})
 		}
 	}
-
-	hits, err := c.index.SearchFiles(ctx, req, index.Want{Files: c.limits.Files, ContextLines: contextLines})
-	if errors.Is(err, index.ErrNotFound) {
-		return reply{}, fixable("the indexed HEAD of %s changed during the search; retry the call", echo(head.Repo))
-	}
-	if err != nil {
-		return reply{}, err
-	}
-
-	notes := pluginNotes(res.Partial, res.Notes)
-	out := renderHits(hits, c.limits, c.limits.MatchesPerFile, notes...)
-	if res.Partial {
-		out.facts.Truncated = true
-	}
-	return out, nil
+	return req
 }
 
 func pluginNotes(partial bool, raw []string) []string {
