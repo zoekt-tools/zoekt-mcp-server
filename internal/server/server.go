@@ -74,7 +74,7 @@ func New(ctx context.Context, cfg *config.Config, zoekt grpc.ClientConnInterface
 	if len(cfg.Plugins) > 0 {
 		pluginClient := &http.Client{
 			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return errors.New("redirects are not allowed")
+				return errRedirect
 			},
 		}
 		loadCtx, cancel := context.WithTimeout(ctx, providerTimeout)
@@ -135,7 +135,7 @@ func (s *Server) Run(ctx context.Context) error {
 	h := s.cfg.Listen.HTTP
 	if h == nil {
 		if err := s.mcp.Run(ctx, &mcp.StdioTransport{}); err != nil && !errors.Is(err, context.Canceled) {
-			return err
+			return fmt.Errorf("serve stdio: %w", err)
 		}
 		return nil
 	}
@@ -177,6 +177,11 @@ func (s *Server) Run(ctx context.Context) error {
 	return shutdownErr
 }
 
+var (
+	errRedirect       = errors.New("redirects are not allowed")
+	errIdentityChoice = errors.New("exactly one of file or link is required")
+)
+
 func (s *Server) github(ctx context.Context, g *config.GitHub, publicURL string) (*access.GitHub, error) {
 	gh := &access.GitHub{}
 	var identity github.Identity
@@ -190,7 +195,7 @@ func (s *Server) github(ctx context.Context, g *config.GitHub, publicURL string)
 			identity, gh.LinkURL = s.link, s.link.URL()
 		}
 	default:
-		err = errors.New("authorization.repositories.github.identity: exactly one of file or link is required")
+		err = fmt.Errorf("authorization.repositories.github.identity: %w", errIdentityChoice)
 	}
 	if err != nil {
 		return nil, err

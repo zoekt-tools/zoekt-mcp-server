@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -93,6 +94,8 @@ func githubConfig() *config.GitHub {
 	}
 }
 
+var errDirectoryDown = errors.New("directory down")
+
 // identity knows alice and bob, and fails for anyone at down.example.
 type identity struct{}
 
@@ -103,7 +106,7 @@ func (identity) User(_ context.Context, c tools.Caller) (github.UserID, error) {
 	case c.Email == "bob@example.com":
 		return 102, nil
 	case strings.HasSuffix(c.Email, "@down.example"):
-		return 0, errors.New("directory down for " + c.Email)
+		return 0, fmt.Errorf("%w for %s", errDirectoryDown, c.Email)
 	default:
 		return 0, github.ErrUnlinked
 	}

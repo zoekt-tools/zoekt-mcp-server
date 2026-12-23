@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
@@ -56,7 +55,7 @@ func (k googleKMSKey) sign(ctx context.Context, digest [sha256.Size]byte) ([]byt
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("encode Cloud KMS signing request: %w", err)
 	}
 	endpoint := "https://cloudkms.googleapis.com/v1/" + k.version + ":asymmetricSign"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
@@ -70,7 +69,7 @@ func (k googleKMSKey) sign(ctx context.Context, digest [sha256.Size]byte) ([]byt
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("sign with Cloud KMS: HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("sign with Cloud KMS: %w: HTTP %d", errUnexpectedResponse, resp.StatusCode)
 	}
 	var signed struct {
 		Signature            []byte  `json:"signature"`
@@ -83,7 +82,7 @@ func (k googleKMSKey) sign(ctx context.Context, digest [sha256.Size]byte) ([]byt
 	}
 	if signed.Name != k.version || !signed.VerifiedDigestCRC32C || len(signed.Signature) == 0 ||
 		signed.SignatureCRC32C == nil || *signed.SignatureCRC32C != crc32c(signed.Signature) {
-		return nil, errors.New("verify Cloud KMS signing response: integrity check failed")
+		return nil, fmt.Errorf("verify Cloud KMS signing response: %w", errIntegrity)
 	}
 	return signed.Signature, nil
 }

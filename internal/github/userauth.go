@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -34,7 +33,7 @@ type UserAuth struct {
 func NewUserAuth(cfg *config.GitHub, hc *http.Client, logger *slog.Logger) (*UserAuth, error) {
 	l := cfg.Identity.Link
 	if l == nil {
-		return nil, errors.New("github: identity.link is not set")
+		return nil, fmt.Errorf("%w: identity.link is not set", errConfig)
 	}
 	base, err := url.Parse(cfg.APIURL)
 	if err != nil {
@@ -80,7 +79,7 @@ func (a *UserAuth) Identify(ctx context.Context, code, verifier, redirectURI str
 		return Account{}, err
 	}
 	if u.ID <= 0 || u.Login == "" {
-		return Account{}, errors.New("github: GET /user: no id or login in the answer")
+		return Account{}, fmt.Errorf("github: GET /user: %w: no id or login in the answer", errUnexpectedResponse)
 	}
 	return Account(u), nil
 }
@@ -114,14 +113,14 @@ func (a *UserAuth) exchange(ctx context.Context, code, verifier, redirectURI str
 		Error       string `json:"error"`
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("github: POST %s: %d", exchangePath, resp.StatusCode)
+		return "", fmt.Errorf("github: POST %s: %w: %d", exchangePath, errUnexpectedResponse, resp.StatusCode)
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxExchangeBodyBytes)).Decode(&answer); err != nil {
 		return "", fmt.Errorf("github: POST %s: decode: %w", exchangePath, err)
 	}
 	// GitHub answers a bad code with 200 and an error field.
 	if answer.Error != "" || answer.AccessToken == "" {
-		return "", fmt.Errorf("github: POST %s: the code was refused: %.64q", exchangePath, answer.Error)
+		return "", fmt.Errorf("github: POST %s: %w: %.64q", exchangePath, errCodeRefused, answer.Error)
 	}
 	return answer.AccessToken, nil
 }

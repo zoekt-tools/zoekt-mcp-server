@@ -21,6 +21,8 @@ import (
 	"github.com/zoekt-tools/zoekt-mcp-server/tools"
 )
 
+var errDirectoryDown = errors.New("directory down")
+
 const needle = "needle-7f3a"
 
 func oneFile(query.Q, *zoekt.SearchOptions) (*zoekt.SearchResult, error) {
@@ -61,7 +63,7 @@ func TestEveryCallIsAuditedOnce(t *testing.T) {
 			name: "identify fails",
 			host: func(h *tools.Host) {
 				h.Identify = func(context.Context, *mcp.CallToolRequest) (tools.Caller, error) {
-					return tools.Caller{}, errors.New("no token")
+					return tools.Caller{}, errNoToken
 				}
 			},
 			tool: tools.KeywordSearch, args: map[string]any{"query": needle}, outcome: tools.Denied, isError: true,
@@ -75,7 +77,7 @@ func TestEveryCallIsAuditedOnce(t *testing.T) {
 			name: "policy fails",
 			host: func(h *tools.Host) {
 				h.Policy = func(context.Context, tools.Caller, tools.Tool) (tools.Access, error) {
-					return tools.Access{}, errors.New("directory down")
+					return tools.Access{}, errDirectoryDown
 				}
 			},
 			tool: tools.ListRepos, args: map[string]any{"query": ""}, outcome: tools.Error, isError: true,

@@ -19,9 +19,9 @@ import (
 var domainRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 
 func (c *Config) validate() error {
-	var errs []error
+	var problems []string
 	add := func(format string, args ...any) {
-		errs = append(errs, fmt.Errorf(format, args...))
+		problems = append(problems, fmt.Sprintf(format, args...))
 	}
 
 	if c.Version != SupportedVersion {
@@ -67,7 +67,7 @@ func (c *Config) validate() error {
 		if l.HTTP == nil {
 			add("authentication.%s: requires listen.http", name)
 		} else {
-			errs = append(errs, validatePublicURL(l.HTTP.PublicURL, l.HTTP.Address)...)
+			problems = append(problems, validatePublicURL(l.HTTP.PublicURL, l.HTTP.Address)...)
 		}
 	}
 	if g := a.Google; g != nil {
@@ -77,29 +77,29 @@ func (c *Config) validate() error {
 		if len(g.AllowedDomains) == 0 {
 			add("authentication.google.allowedDomains: at least one domain is required")
 		}
-		errs = append(errs, validateDomains("authentication.google.allowedDomains", g.AllowedDomains)...)
+		problems = append(problems, validateDomains("authentication.google.allowedDomains", g.AllowedDomains)...)
 		if g.CacheTTL <= 0 || g.CacheTTL > MaxCacheTTL {
 			add("authentication.google.cacheTTL: must be a positive duration of at most %s", MaxCacheTTL)
 		}
-		errs = append(errs, validateTestEndpoint("authentication.google.tokeninfoURL", g.TokeninfoURL, DefaultTokeninfoURL)...)
-		errs = append(errs, validateTestEndpoint("authentication.google.discoveryURL", g.DiscoveryURL, DefaultGoogleDiscoveryURL)...)
+		problems = append(problems, validateTestEndpoint("authentication.google.tokeninfoURL", g.TokeninfoURL, DefaultTokeninfoURL)...)
+		problems = append(problems, validateTestEndpoint("authentication.google.discoveryURL", g.DiscoveryURL, DefaultGoogleDiscoveryURL)...)
 	}
 	if o := a.OIDC; o != nil {
-		errs = append(errs, validateEndpoint("authentication.oidc.issuer", o.Issuer)...)
+		problems = append(problems, validateEndpoint("authentication.oidc.issuer", o.Issuer)...)
 		if o.Audience == "" {
 			add("authentication.oidc.audience: required")
 		}
 		if len(o.AllowedDomains) == 0 {
 			add("authentication.oidc.allowedDomains: at least one domain is required")
 		}
-		errs = append(errs, validateDomains("authentication.oidc.allowedDomains", o.AllowedDomains)...)
+		problems = append(problems, validateDomains("authentication.oidc.allowedDomains", o.AllowedDomains)...)
 		if o.JWKSURL != "" {
-			errs = append(errs, validateEndpoint("authentication.oidc.jwksURL", o.JWKSURL)...)
+			problems = append(problems, validateEndpoint("authentication.oidc.jwksURL", o.JWKSURL)...)
 		}
 	}
 
-	pluginTools, pluginErrs := validatePlugins(c.Plugins)
-	errs = append(errs, pluginErrs...)
+	pluginTools, pluginProblems := validatePlugins(c.Plugins)
+	problems = append(problems, pluginProblems...)
 
 	if len(c.Authorization.Tools) > 0 && a.Google == nil && a.OIDC == nil {
 		add("authorization.tools: needs google or oidc authentication, which identify callers by email")
@@ -125,7 +125,7 @@ func (c *Config) validate() error {
 				add("%s.allowedEmails[%d]: must be a lowercase email address", p, i)
 			}
 		}
-		errs = append(errs, validateDomains(p+".allowedDomains", rule.AllowedDomains)...)
+		problems = append(problems, validateDomains(p+".allowedDomains", rule.AllowedDomains)...)
 	}
 
 	r := c.Authorization.Repositories
@@ -138,10 +138,13 @@ func (c *Config) validate() error {
 		if a.Google == nil && a.OIDC == nil {
 			add("authorization.repositories.github: needs google or oidc authentication, which identify callers by email")
 		}
-		errs = append(errs, validateGitHub("authorization.repositories.github", r.GitHub)...)
+		problems = append(problems, validateGitHub("authorization.repositories.github", r.GitHub)...)
 	}
 
-	return errors.Join(errs...)
+	if len(problems) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w:\n%s", errInvalid, strings.Join(problems, "\n"))
 }
 
 var (
@@ -149,10 +152,10 @@ var (
 	pluginToolRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 )
 
-func validatePlugins(plugins []Plugin) ([]tools.Tool, []error) {
-	var errs []error
+func validatePlugins(plugins []Plugin) ([]tools.Tool, []string) {
+	var problems []string
 	add := func(format string, args ...any) {
-		errs = append(errs, fmt.Errorf(format, args...))
+		problems = append(problems, fmt.Sprintf(format, args...))
 	}
 	seenPlugins := make(map[string]bool, len(plugins))
 	seenTools := map[string]bool{}
@@ -170,8 +173,8 @@ func validatePlugins(plugins []Plugin) ([]tools.Tool, []error) {
 			seenPlugins[pl.Name] = true
 		}
 
-		if err := checkPluginEndpoint(pl.Endpoint); err != nil {
-			add("%s.endpoint: %w", p, err)
+		if err := CheckPluginEndpoint(pl.Endpoint); err != nil {
+			add("%s.endpoint: %v", p, err)
 		}
 
 		if len(pl.Tools) == 0 {
@@ -193,19 +196,18 @@ func validatePlugins(plugins []Plugin) ([]tools.Tool, []error) {
 			}
 		}
 	}
-	return declared, errs
+	return declared, problems
 }
 
-func checkPluginEndpoint(raw string) error {
-	if err := CheckEndpoint(raw); err != nil {
-		return err
-	}
-	u, err := url.Parse(raw)
+// CheckPluginEndpoint is CheckEndpoint for a plugin's base URL, which also
+// must not carry a query or fragment.
+func CheckPluginEndpoint(raw string) error {
+	u, err := parseEndpoint(raw)
 	if err != nil {
 		return err
 	}
 	if u.RawQuery != "" || u.Fragment != "" {
-		return errors.New("must not include a query or fragment")
+		return errQueryOrFragment
 	}
 	return nil
 }
@@ -216,10 +218,10 @@ var orgRE = regexp.MustCompile(`^[a-z0-9](-?[a-z0-9])*$`)
 
 var googleKMSKeyVersionRE = regexp.MustCompile(`^projects/[a-zA-Z0-9][a-zA-Z0-9_.:-]*/locations/[a-z0-9-]+/keyRings/[a-zA-Z0-9_-]+/cryptoKeys/[a-zA-Z0-9_-]+/cryptoKeyVersions/[1-9][0-9]*$`)
 
-func validateGitHub(p string, g *GitHub) []error {
-	var errs []error
+func validateGitHub(p string, g *GitHub) []string {
+	var problems []string
 	add := func(format string, args ...any) {
-		errs = append(errs, fmt.Errorf(format, args...))
+		problems = append(problems, fmt.Sprintf(format, args...))
 	}
 	if len(g.Orgs) == 0 {
 		add("%s.orgs: at least one organization is required", p)
@@ -249,16 +251,16 @@ func validateGitHub(p string, g *GitHub) []error {
 			add("%s.app: only one of privateKey or googleKMSKeyVersion may be set", p)
 		}
 		if g.App.PrivateKey != nil {
-			errs = append(errs, validateSecret(p+".app.privateKey", *g.App.PrivateKey)...)
+			problems = append(problems, validateSecret(p+".app.privateKey", *g.App.PrivateKey)...)
 		}
 		if v := g.App.GoogleKMSKeyVersion; v != "" && !googleKMSKeyVersionRE.MatchString(v) {
 			add("%s.app.googleKMSKeyVersion: must be a Cloud KMS resource name with a numeric cryptoKeyVersions segment", p)
 		}
 	}
 	if g.Token != nil {
-		errs = append(errs, validateSecret(p+".token", *g.Token)...)
+		problems = append(problems, validateSecret(p+".token", *g.Token)...)
 	}
-	errs = append(errs, validateEndpoint(p+".apiURL", g.APIURL)...)
+	problems = append(problems, validateEndpoint(p+".apiURL", g.APIURL)...)
 	if g.Refresh < MinRefresh || g.Refresh > MaxRefresh {
 		add("%s.refresh: must be between %s and %s", p, MinRefresh, MaxRefresh)
 	}
@@ -281,26 +283,26 @@ func validateGitHub(p string, g *GitHub) []error {
 			add("%s.identity.file.path: required", p)
 		}
 		if id.Link != nil {
-			errs = append(errs, validateLink(p+".identity.link", id.Link)...)
+			problems = append(problems, validateLink(p+".identity.link", id.Link)...)
 		}
 	}
-	return errs
+	return problems
 }
 
-func validateLink(p string, l *IdentityLink) []error {
-	var errs []error
+func validateLink(p string, l *IdentityLink) []string {
+	var problems []string
 	add := func(format string, args ...any) {
-		errs = append(errs, fmt.Errorf(format, args...))
+		problems = append(problems, fmt.Sprintf(format, args...))
 	}
 	if l.OIDC.ClientID == "" {
 		add("%s.oidc.clientID: required", p)
 	}
-	errs = append(errs, validateSecret(p+".oidc.clientSecret", l.OIDC.ClientSecret)...)
+	problems = append(problems, validateSecret(p+".oidc.clientSecret", l.OIDC.ClientSecret)...)
 	if l.GitHub.ClientID == "" {
 		add("%s.github.clientID: required", p)
 	}
-	errs = append(errs, validateSecret(p+".github.clientSecret", l.GitHub.ClientSecret)...)
-	errs = append(errs, validateEndpoint(p+".github.webURL", l.GitHub.WebURL)...)
+	problems = append(problems, validateSecret(p+".github.clientSecret", l.GitHub.ClientSecret)...)
+	problems = append(problems, validateEndpoint(p+".github.webURL", l.GitHub.WebURL)...)
 	switch st := l.Store; {
 	case st.File == nil && st.GCS == nil:
 		add("%s.store: one of file or gcs is required, as in gcs: {bucket: zoekt-mcp-links}", p)
@@ -317,9 +319,9 @@ func validateLink(p string, l *IdentityLink) []error {
 		if !objectName(st.GCS.Object) {
 			add("%s.store.gcs.object: must be a Cloud Storage object name: 1 to 1024 bytes of UTF-8 without control characters, other than . or .. or a name under .well-known/acme-challenge/", p)
 		}
-		errs = append(errs, validateTestEndpoint(p+".store.gcs.endpoint", st.GCS.Endpoint, DefaultGCSEndpoint)...)
+		problems = append(problems, validateTestEndpoint(p+".store.gcs.endpoint", st.GCS.Endpoint, DefaultGCSEndpoint)...)
 	}
-	return errs
+	return problems
 }
 
 const maxBucketLabel = 63
@@ -349,12 +351,12 @@ func objectName(o string) bool {
 
 // validateSecret checks the shape of a reference without reading the
 // secret, which the server does once at start.
-func validateSecret(p string, r SecretRef) []error {
+func validateSecret(p string, r SecretRef) []string {
 	switch {
 	case r.File != "" && r.Env != "":
-		return []error{fmt.Errorf("%s: only one of file or env may be set", p)}
+		return []string{p + ": only one of file or env may be set"}
 	case r.File == "" && r.Env == "":
-		return []error{fmt.Errorf("%s: one of file or env is required", p)}
+		return []string{p + ": one of file or env is required"}
 	}
 	return nil
 }
@@ -362,19 +364,19 @@ func validateSecret(p string, r SecretRef) []error {
 // validatePublicURL allows http only on a loopback listener, because a
 // bearer token sent over http to any other listener crosses a network in
 // clear text.
-func validatePublicURL(raw, listener string) []error {
+func validatePublicURL(raw, listener string) []string {
 	const p = "listen.http.publicURL"
 	if raw == "" {
-		return []error{fmt.Errorf("%s: required with google or oidc authentication", p)}
+		return []string{p + ": required with google or oidc authentication"}
 	}
 	u, err := url.Parse(raw)
 	switch {
 	case err != nil || u.Host == "" || u.User != nil:
-		return []error{fmt.Errorf("%s: must be an absolute URL such as https://zoekt-mcp.example.com", p)}
+		return []string{p + ": must be an absolute URL such as https://zoekt-mcp.example.com"}
 	case u.Scheme != "https" && (u.Scheme != "http" || !loopback(listener)):
-		return []error{fmt.Errorf("%s: must use https unless listen.http.address is a loopback address", p)}
+		return []string{p + ": must use https unless listen.http.address is a loopback address"}
 	case u.Path != "" && u.Path != "/" || u.RawQuery != "" || u.Fragment != "":
-		return []error{fmt.Errorf("%s: must be an origin with no path, query or fragment", p)}
+		return []string{p + ": must be an origin with no path, query or fragment"}
 	}
 	return nil
 }
@@ -384,19 +386,30 @@ func validatePublicURL(raw, listener string) []error {
 // http is allowed on a loopback host for a local identity provider or a test
 // fake.
 func CheckEndpoint(raw string) error {
+	_, err := parseEndpoint(raw)
+	return err
+}
+
+var (
+	errNotAbsoluteHTTPS = errors.New("must be an absolute https URL")
+	errInsecureEndpoint = errors.New("must use https, or http on a loopback host")
+	errQueryOrFragment  = errors.New("must not include a query or fragment")
+)
+
+func parseEndpoint(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	switch {
 	case err != nil || u.Host == "" || u.User != nil:
-		return errors.New("must be an absolute https URL")
+		return nil, errNotAbsoluteHTTPS
 	case u.Scheme != "https" && (u.Scheme != "http" || !loopbackHost(u.Hostname())):
-		return errors.New("must use https, or http on a loopback host")
+		return nil, errInsecureEndpoint
 	}
-	return nil
+	return u, nil
 }
 
-func validateEndpoint(p, raw string) []error {
+func validateEndpoint(p, raw string) []string {
 	if err := CheckEndpoint(raw); err != nil {
-		return []error{fmt.Errorf("%s: %w", p, err)}
+		return []string{p + ": " + err.Error()}
 	}
 	return nil
 }
@@ -404,25 +417,25 @@ func validateEndpoint(p, raw string) []error {
 // validateTestEndpoint is for a field that only a test changes. Any other
 // host there would decide which tokens are valid or receive the server's
 // credentials, so a typo or a tampered file must not reach production.
-func validateTestEndpoint(p, raw, def string) []error {
+func validateTestEndpoint(p, raw, def string) []string {
 	if raw == def {
 		return nil
 	}
 	u, err := url.Parse(raw)
 	if err != nil || CheckEndpoint(raw) != nil || !loopbackHost(u.Hostname()) {
-		return []error{fmt.Errorf("%s: only a test sets this, so it must be %s or a URL on a loopback host", p, def)}
+		return []string{fmt.Sprintf("%s: only a test sets this, so it must be %s or a URL on a loopback host", p, def)}
 	}
 	return nil
 }
 
-func validateDomains(p string, domains []string) []error {
-	var errs []error
+func validateDomains(p string, domains []string) []string {
+	var problems []string
 	for i, d := range domains {
 		if !domainRE.MatchString(d) {
-			errs = append(errs, fmt.Errorf("%s[%d]: must be a lowercase domain such as example.com", p, i))
+			problems = append(problems, fmt.Sprintf("%s[%d]: must be a lowercase domain such as example.com", p, i))
 		}
 	}
-	return errs
+	return problems
 }
 
 func hostPort(addr string) bool {

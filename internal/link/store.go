@@ -36,6 +36,11 @@ type Binding struct {
 // what the other may.
 var ErrTaken = errors.New("the GitHub account is linked to another caller")
 
+var (
+	errBadDocument    = errors.New("invalid bindings document")
+	errInvalidBinding = errors.New("invalid binding")
+)
+
 // Store keeps one binding per issuer and subject, and each GitHub user ID
 // in at most one binding.
 type Store interface {
@@ -57,13 +62,13 @@ func parseDocument(raw []byte) (document, error) {
 	dec.DisallowUnknownFields()
 	var d document
 	if err := dec.Decode(&d); err != nil {
-		return document{}, err
+		return document{}, fmt.Errorf("decode bindings: %w", err)
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		if err != nil {
 			return document{}, fmt.Errorf("trailing content after bindings: %w", err)
 		}
-		return document{}, errors.New("unexpected content after bindings")
+		return document{}, fmt.Errorf("%w: unexpected content after bindings", errBadDocument)
 	}
 	type key struct{ issuer, subject string }
 	keys := make(map[key]bool, len(d.Bindings))
@@ -75,9 +80,9 @@ func parseDocument(raw []byte) (document, error) {
 		k := key{b.Issuer, b.Subject}
 		switch {
 		case keys[k]:
-			return document{}, fmt.Errorf("%s at %s is bound twice", b.Subject, b.Issuer)
+			return document{}, fmt.Errorf("%w: %s at %s is bound twice", errBadDocument, b.Subject, b.Issuer)
 		case ids[b.GitHubID]:
-			return document{}, fmt.Errorf("GitHub user ID %d is bound twice", b.GitHubID)
+			return document{}, fmt.Errorf("%w: GitHub user ID %d is bound twice", errBadDocument, b.GitHubID)
 		}
 		keys[k], ids[b.GitHubID] = true, true
 	}
@@ -87,9 +92,9 @@ func parseDocument(raw []byte) (document, error) {
 func (b Binding) validate() error {
 	switch {
 	case b.Issuer == "" || b.Subject == "":
-		return errors.New("a binding without an issuer or subject")
+		return fmt.Errorf("%w: no issuer or subject", errInvalidBinding)
 	case b.GitHubID <= 0:
-		return fmt.Errorf("%s at %s: want a positive GitHub user ID", b.Subject, b.Issuer)
+		return fmt.Errorf("%w: %s at %s: want a positive GitHub user ID", errInvalidBinding, b.Subject, b.Issuer)
 	}
 	return nil
 }

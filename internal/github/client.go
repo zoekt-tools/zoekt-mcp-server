@@ -27,6 +27,14 @@ const (
 // or secondary rate limit.
 var ErrRateLimited = errors.New("github rate limit")
 
+var (
+	errConfig             = errors.New("invalid github configuration")
+	errUnexpectedResponse = errors.New("unexpected response")
+	errCodeRefused        = errors.New("the code was refused")
+	errBadIdentity        = errors.New("invalid entry")
+	errIntegrity          = errors.New("integrity check failed")
+)
+
 // APIError is any answer of GitHub that is not a success. A refresh treats
 // every one as a failure, never as an empty list.
 type APIError struct {
@@ -134,7 +142,7 @@ func list[T any](ctx context.Context, c *client, auth, path string, q url.Values
 		}
 		items, err := page(raw)
 		if err != nil {
-			return nil, fmt.Errorf("github: GET %s: decode: %w", path, err)
+			return nil, fmt.Errorf("github: GET %s: %w", path, err)
 		}
 		all = append(all, items...)
 		next = nextLink(h.Get("Link"))
@@ -145,7 +153,7 @@ func list[T any](ctx context.Context, c *client, auth, path string, q url.Values
 			return nil, err
 		}
 	}
-	return nil, fmt.Errorf("github: GET %s: more than %d pages", path, maxPages)
+	return nil, fmt.Errorf("github: GET %s: %w: more than %d pages", path, errUnexpectedResponse, maxPages)
 }
 
 // sameAPI refuses a next page outside the API base, which would carry the
@@ -153,7 +161,7 @@ func list[T any](ctx context.Context, c *client, auth, path string, q url.Values
 func (c *client) sameAPI(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != c.base.Scheme || u.Host != c.base.Host || !strings.HasPrefix(u.Path, strings.TrimSuffix(c.base.Path, "/")+"/") {
-		return fmt.Errorf("github: a Link header points outside %s: %q", c.base, raw)
+		return fmt.Errorf("github: %w: a Link header points outside %s: %q", errUnexpectedResponse, c.base, raw)
 	}
 	return nil
 }
@@ -179,6 +187,8 @@ func nextLink(header string) string {
 
 func array[T any](raw json.RawMessage) ([]T, error) {
 	var items []T
-	err := json.Unmarshal(raw, &items)
-	return items, err
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, fmt.Errorf("decode: %w", err)
+	}
+	return items, nil
 }

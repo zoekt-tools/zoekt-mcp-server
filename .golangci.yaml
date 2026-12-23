@@ -16,7 +16,6 @@ linters:
     # Existing code still violates these. Each one leaves this list together
     # with its fixes.
     - cyclop
-    - err113
     - funlen
     - gocognit
     - gocyclo
@@ -25,7 +24,6 @@ linters:
     - nlreturn
     - noinlineerr
     - varnamelen
-    - wrapcheck
     - wsl_v5
 
   settings:
@@ -73,6 +71,13 @@ linters:
     nolintlint:
       require-explanation: true
       require-specific: true
+    wrapcheck:
+      ignore-sig-regexps:
+        - '\(context\.Context\)\.Err\(\)'
+        - 'google\.golang\.org/grpc/status\.Error\('
+        - '\(\*bytes\.Buffer\)\.Write\('
+      ignore-package-globs:
+        - github.com/zoekt-tools/zoekt-mcp-server/*
 
   exclusions:
     rules:

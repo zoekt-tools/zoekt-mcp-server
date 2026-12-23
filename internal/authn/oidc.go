@@ -31,7 +31,12 @@ const (
 	maxDocumentBytes = 1 << 20
 )
 
-var errUnknownKey = errors.New("unknown signing key")
+var (
+	errUnknownKey   = errors.New("unknown signing key")
+	errNoSigningKey = errors.New("no RS256 or ES256 signing key")
+	errBadDiscovery = errors.New("bad discovery document")
+	errHTTPStatus   = errors.New("unexpected HTTP status")
+)
 
 type oidc struct {
 	parser *jwt.Parser
@@ -247,7 +252,7 @@ func (s *keySet) fetch(ctx context.Context) ([]signingKey, error) {
 		}
 	}
 	if len(keys) == 0 {
-		return nil, fmt.Errorf("%s holds no RS256 or ES256 signing key", jwksURL)
+		return nil, fmt.Errorf("%s: %w", jwksURL, errNoSigningKey)
 	}
 	return keys, nil
 }
@@ -265,14 +270,14 @@ func discover(ctx context.Context, hc *http.Client, url, issuer string) (discove
 		return doc, err
 	}
 	if doc.Issuer != issuer {
-		return doc, fmt.Errorf("the discovery document names issuer %q, not %q", doc.Issuer, issuer)
+		return doc, fmt.Errorf("%w: issuer %q, not %q", errBadDiscovery, doc.Issuer, issuer)
 	}
 	return doc, nil
 }
 
 func (discovery) check(field, endpoint string) error {
 	if endpoint == "" {
-		return fmt.Errorf("the discovery document has no %s", field)
+		return fmt.Errorf("%w: no %s", errBadDiscovery, field)
 	}
 	if err := config.CheckEndpoint(endpoint); err != nil {
 		return fmt.Errorf("the discovery document's %s %q: %w", field, endpoint, err)
@@ -283,15 +288,15 @@ func (discovery) check(field, endpoint string) error {
 func getJSON(ctx context.Context, hc *http.Client, url string, v any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 	if err != nil {
-		return err
+		return fmt.Errorf("GET %s: %w", url, err)
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return err
+		return fmt.Errorf("GET %s: %w", url, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GET %s: %s", url, resp.Status)
+		return fmt.Errorf("GET %s: %w %s", url, errHTTPStatus, resp.Status)
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxDocumentBytes)).Decode(v); err != nil {
 		return fmt.Errorf("GET %s: %w", url, err)
@@ -343,5 +348,9 @@ func (k jwk) publicKey() (any, bool) {
 }
 
 func decodeB64(s string) ([]byte, error) {
-	return base64.RawURLEncoding.DecodeString(strings.TrimRight(s, "="))
+	b, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(s, "="))
+	if err != nil {
+		return nil, fmt.Errorf("decode base64url: %w", err)
+	}
+	return b, nil
 }

@@ -29,7 +29,11 @@ const (
 	maxGCSErrorBytes = 4 << 10
 )
 
-var errConflict = errors.New("another writer wrote first")
+var (
+	errConflict      = errors.New("another writer wrote first")
+	errNoGeneration  = errors.New("the download carries no x-goog-generation")
+	errStorageStatus = errors.New("unexpected status")
+)
 
 // GCSStore keeps the bindings in one Cloud Storage object, in the document
 // that FileStore writes. A bind uploads only if the object's generation is
@@ -112,7 +116,7 @@ func (s *GCSStore) Bind(ctx context.Context, b Binding) error {
 			return err
 		}
 	}
-	return fmt.Errorf("link store %s: another writer wrote first %d times in a row", s.name, gcsAttempts)
+	return fmt.Errorf("link store %s: %w %d times in a row", s.name, errConflict, gcsAttempts)
 }
 
 // read returns generation 0 when the object does not exist.
@@ -135,7 +139,7 @@ func (s *GCSStore) read(ctx context.Context) (document, int64, error) {
 	}
 	gen, err := strconv.ParseInt(resp.Header.Get("X-Goog-Generation"), 10, 64)
 	if err != nil || gen <= 0 {
-		return document{}, 0, fmt.Errorf("link store %s: the download carries no x-goog-generation", s.name)
+		return document{}, 0, fmt.Errorf("link store %s: %w", s.name, errNoGeneration)
 	}
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -185,7 +189,7 @@ func (s *GCSStore) refused(op string, resp *http.Response) error {
 		} `json:"error"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxGCSErrorBytes)).Decode(&body); err == nil && body.Error.Message != "" {
-		return fmt.Errorf("link store %s: %s: %s: %s", s.name, op, resp.Status, body.Error.Message)
+		return fmt.Errorf("link store %s: %s: %w %s: %s", s.name, op, errStorageStatus, resp.Status, body.Error.Message)
 	}
-	return fmt.Errorf("link store %s: %s: %s", s.name, op, resp.Status)
+	return fmt.Errorf("link store %s: %s: %w %s", s.name, op, errStorageStatus, resp.Status)
 }

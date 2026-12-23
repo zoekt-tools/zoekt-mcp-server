@@ -141,7 +141,7 @@ func buildPluginTools(plugins []PluginTool) ([]tool, error) {
 			continue
 		}
 		if seen[pt.Name] {
-			errs = append(errs, fmt.Errorf("%s: duplicate tool name", label))
+			errs = append(errs, fmt.Errorf("%s: %w: duplicate tool name", label, errInvalidPluginTool))
 			continue
 		}
 		seen[pt.Name] = true
@@ -153,42 +153,44 @@ func buildPluginTools(plugins []PluginTool) ([]tool, error) {
 	return out, nil
 }
 
+var errInvalidPluginTool = errors.New("invalid plugin tool")
+
 func resolvePluginTool(pt PluginTool) (*jsonschema.Resolved, error) {
 	if !pluginToolNameRE.MatchString(string(pt.Name)) {
-		return nil, errors.New("name must match ^[a-z][a-z0-9_]{0,63}$")
+		return nil, fmt.Errorf("%w: name must match ^[a-z][a-z0-9_]{0,63}$", errInvalidPluginTool)
 	}
 	if IsReserved(pt.Name) {
-		return nil, errors.New("name is reserved")
+		return nil, fmt.Errorf("%w: name is reserved", errInvalidPluginTool)
 	}
 	if pt.PreSearch == nil {
-		return nil, errors.New("pre-search is required")
+		return nil, fmt.Errorf("%w: pre-search is required", errInvalidPluginTool)
 	}
 	if pt.InputSchema == nil {
-		return nil, errors.New("input schema is required")
+		return nil, fmt.Errorf("%w: input schema is required", errInvalidPluginTool)
 	}
 	if pt.InputSchema.Type != "object" {
-		return nil, errors.New("input schema must have type \"object\"")
+		return nil, fmt.Errorf("%w: input schema must have type \"object\"", errInvalidPluginTool)
 	}
 	resolved, err := pt.InputSchema.Resolve(nil)
 	if err != nil {
-		return nil, fmt.Errorf("invalid input schema: %w", err)
+		return nil, fmt.Errorf("%w: invalid input schema: %w", errInvalidPluginTool, err)
 	}
 	if pt.RepoArg == "" {
-		return nil, errors.New("repo arg is required")
+		return nil, fmt.Errorf("%w: repo arg is required", errInvalidPluginTool)
 	}
 	repoProp := pt.InputSchema.Properties[pt.RepoArg]
 	isStringRepo := repoProp != nil && repoProp.Type == "string"
 	isRequiredRepo := slices.Contains(pt.InputSchema.Required, pt.RepoArg)
 	if !isStringRepo || !isRequiredRepo {
-		return nil, fmt.Errorf("repo arg %q must name a required string property in input schema", pt.RepoArg)
+		return nil, fmt.Errorf("%w: repo arg %q must name a required string property in input schema", errInvalidPluginTool, pt.RepoArg)
 	}
 	if pt.RevisionArg != "" {
 		if pt.RevisionArg == pt.RepoArg {
-			return nil, errors.New("revision arg must differ from repo arg")
+			return nil, fmt.Errorf("%w: revision arg must differ from repo arg", errInvalidPluginTool)
 		}
 		revProp := pt.InputSchema.Properties[pt.RevisionArg]
 		if revProp == nil || revProp.Type != "string" {
-			return nil, fmt.Errorf("revision arg %q must name a string property in input schema", pt.RevisionArg)
+			return nil, fmt.Errorf("%w: revision arg %q must name a string property in input schema", errInvalidPluginTool, pt.RevisionArg)
 		}
 	}
 	return resolved, nil
