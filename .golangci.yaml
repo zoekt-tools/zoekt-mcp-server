@@ -1,19 +1,48 @@
 version: "2"
 
 linters:
-  default: standard
-  enable:
-    - bodyclose
-    - contextcheck
-    - errorlint
-    - gocritic
-    - gosec
-    - nilerr
-    - noctx
-    - nolintlint
-    - revive
-    - unconvert
-    - unparam
+  default: all
+  disable:
+    # Deprecated in favor of exhaustruct_v5, gomodguard_v2, and wsl_v5.
+    - exhaustruct
+    - gomodguard
+    - wsl
+
+    # Existing code still violates these. Each one leaves this list together
+    # with its fixes.
+    - canonicalheader
+    - cyclop
+    - depguard
+    - embeddedstructfieldcheck
+    - err113
+    - errchkjson
+    - exhaustive
+    - exhaustruct_v5
+    - forcetypeassert
+    - funcorder
+    - funlen
+    - gochecknoglobals
+    - gocognit
+    - goconst
+    - gocyclo
+    - gosmopolitan
+    - intrange
+    - ireturn
+    - lll
+    - maintidx
+    - mnd
+    - nilnil
+    - nlreturn
+    - noinlineerr
+    - nonamedreturns
+    - prealloc
+    - tagalign
+    - tagliatelle
+    - testableexamples
+    - testpackage
+    - varnamelen
+    - wrapcheck
+    - wsl_v5
 
   settings:
     nolintlint:
