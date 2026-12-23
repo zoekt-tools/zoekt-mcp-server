@@ -318,8 +318,14 @@ func TestAuditLineKeys(t *testing.T) {
 		"call_id": "c1", "tool": "keyword_search", "caller_subject": "s", "caller_email": "a@example.com",
 		"outcome": "ok", "duration_ms": 1500.0, "results": 2.0, "repos": []any{"r"}, "truncated": true,
 	}
-	got, _ := json.Marshal(line)
-	wantJSON, _ := json.Marshal(want)
+	got, err := json.Marshal(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantJSON, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !bytes.Equal(got, wantJSON) {
 		t.Errorf("audit line = %s, want %s", got, wantJSON)
 	}

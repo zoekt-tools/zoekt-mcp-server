@@ -633,7 +633,7 @@ func TestSearchFilesAnnotations(t *testing.T) {
 			Paths: []string{"big.go"},
 			Annotate: func(context.Context, []index.FileDigest) (map[string][]index.Annotation, error) {
 				t.Fatal("Annotate should not be called when content exceeds cap")
-				return nil, nil
+				return map[string][]index.Annotation{}, nil
 			},
 		}, index.Want{Files: 5})
 		if err == nil {

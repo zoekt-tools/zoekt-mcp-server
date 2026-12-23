@@ -762,7 +762,7 @@ plugins:
 	if err != nil {
 		t.Fatal(err)
 	}
-	var names []string
+	names := make([]string, 0, len(listed.Tools))
 	for _, tl := range listed.Tools {
 		names = append(names, tl.Name)
 	}

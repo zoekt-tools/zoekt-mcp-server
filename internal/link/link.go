@@ -254,9 +254,9 @@ func (l *Link) sessionIDs(r *http.Request) []string {
 	return ids
 }
 
-func codeOf(r *http.Request) (code string, refused bool) {
+func codeOf(r *http.Request) (string, bool) {
 	q := r.URL.Query()
-	code = q.Get("code")
+	code := q.Get("code")
 	return code, q.Has("error") || code == ""
 }
 

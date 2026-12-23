@@ -85,6 +85,7 @@ func ParseKeyword(text string) (Keyword, error) {
 			depth++
 		case tClose:
 			depth--
+		default:
 		}
 		if t.kind != tAtom || t.atom != aFilter || !global[t.key] {
 			kept = append(kept, t)
@@ -178,7 +179,11 @@ func lex(text string) ([]token, error) {
 
 // wordEnd finds the end of the word at i. delimited is true when the word's
 // atom is a quoted string or a /regex/, whose parentheses do not count.
-func wordEnd(s string, i int) (end int, delimited bool, err error) {
+func wordEnd(s string, i int) (int, bool, error) {
+	var (
+		delimited bool
+		err       error
+	)
 	j := i
 	if negates(s[j:]) {
 		j++
@@ -408,7 +413,7 @@ func (p *parser) and(negated bool) (query.Q, error) {
 		case tOr, tClose, -1:
 			switch len(qs) {
 			case 0:
-				return nil, nil
+				return nil, nil //nolint:nilnil // A nil query is an empty group, which each caller reports in its own words.
 			case 1:
 				return qs[0], nil
 			}
@@ -419,6 +424,7 @@ func (p *parser) and(negated bool) (query.Q, error) {
 				return nil, queryError("AND needs a term on each side")
 			}
 			continue
+		default:
 		}
 		q, err := p.unary(negated)
 		if err != nil {
@@ -431,8 +437,7 @@ func (p *parser) and(negated bool) (query.Q, error) {
 func (p *parser) unary(negated bool) (query.Q, error) {
 	if p.peek() == tNot {
 		p.pos++
-		switch p.peek() {
-		case tOr, tAnd, tClose, -1:
+		if k := p.peek(); k == tOr || k == tAnd || k == tClose || k == -1 {
 			return nil, queryError("NOT needs a term after it")
 		}
 		q, err := p.unary(!negated)
@@ -471,7 +476,12 @@ func (p *parser) build(t token, negated bool) (query.Q, error) {
 		}
 		setCase(q, p.caseSensitive)
 		return p.term(q), nil
+	default:
+		return p.filter(t, negated)
 	}
+}
+
+func (p *parser) filter(t token, negated bool) (query.Q, error) {
 	switch t.key {
 	case "repo":
 		re, err := regexp.Compile("(?i)" + t.value)

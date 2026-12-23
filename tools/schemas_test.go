@@ -55,7 +55,7 @@ func TestSchemas(t *testing.T) {
 		}
 	}
 
-	var want []string
+	want := make([]string, 0, len(tools.Tools()))
 	for _, name := range tools.Tools() {
 		want = append(want, string(name))
 	}

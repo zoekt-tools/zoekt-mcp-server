@@ -68,7 +68,7 @@ func (c *client) do(ctx context.Context, method, rawURL, auth string, out any) (
 func (c *client) send(req *http.Request, auth string, out any) (http.Header, error) {
 	method := req.Method
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", apiVersion)
+	req.Header.Set("X-Github-Api-Version", apiVersion)
 	req.Header.Set("User-Agent", "zoekt-mcp-server")
 	req.Header.Set("Authorization", auth)
 	resp, err := c.hc.Do(req)
@@ -101,7 +101,7 @@ func apiError(req *http.Request, resp *http.Response, body io.Reader) *APIError 
 	case http.StatusTooManyRequests:
 		e.RateLimited = true
 	case http.StatusForbidden:
-		e.RateLimited = resp.Header.Get("X-RateLimit-Remaining") == "0" ||
+		e.RateLimited = resp.Header.Get("X-Ratelimit-Remaining") == "0" ||
 			resp.Header.Get("Retry-After") != "" ||
 			strings.Contains(strings.ToLower(e.Message), "rate limit")
 	}

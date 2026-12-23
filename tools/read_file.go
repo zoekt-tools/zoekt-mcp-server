@@ -12,11 +12,11 @@ const readFileDescription = `Read a file from a repository's indexed HEAD. Each 
 A long file comes in parts: the result says which lines it shows and the startLine of the next part.`
 
 type readFileIn struct {
-	Repo      string `json:"repo" jsonschema:"Repository name exactly as list_repos or keyword_search shows it, such as github.com/org/name."`
-	Path      string `json:"path" jsonschema:"File path in the repository, such as cmd/server/main.go."`
+	Repo      string `json:"repo"                jsonschema:"Repository name exactly as list_repos or keyword_search shows it, such as github.com/org/name."`
+	Path      string `json:"path"                jsonschema:"File path in the repository, such as cmd/server/main.go."`
 	StartLine int    `json:"startLine,omitempty" jsonschema:"First line to show, from 1. Omit to start at the top."`
-	EndLine   int    `json:"endLine,omitempty" jsonschema:"Last line to show. Omit to show as many as the server allows."`
-	Revision  string `json:"revision,omitempty" jsonschema:"HEAD, the default branch or the indexed commit, as list_repos shows them. The index holds no other revision. Omit for HEAD."`
+	EndLine   int    `json:"endLine,omitempty"   jsonschema:"Last line to show. Omit to show as many as the server allows."`
+	Revision  string `json:"revision,omitempty"  jsonschema:"HEAD, the default branch or the indexed commit, as list_repos shows them. The index holds no other revision. Omit for HEAD."`
 }
 
 // readFile reads from the index, not from git, so it serves the indexed

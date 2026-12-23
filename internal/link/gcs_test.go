@@ -106,8 +106,9 @@ func collide(fake *gcstest.Server) {
 	fake.Fail(gcstest.Fault{Method: http.MethodGet, Delay: 200 * time.Millisecond, Times: 2})
 }
 
-func bindBoth(t *testing.T, a, b link.Store, ba, bb link.Binding) (errA, errB error) {
+func bindBoth(t *testing.T, a, b link.Store, ba, bb link.Binding) (error, error) {
 	t.Helper()
+	var errA, errB error
 	var wg sync.WaitGroup
 	wg.Go(func() { errA = a.Bind(t.Context(), ba) })
 	wg.Go(func() { errB = b.Bind(t.Context(), bb) })

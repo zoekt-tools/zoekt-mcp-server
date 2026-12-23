@@ -433,10 +433,10 @@ func validAnnotationKindByte(c byte) bool {
 	return isLower || isUpper || isDigit || isPunct
 }
 
-func extractLineWithContext(content []byte, offset, contextLines int) (lineNum int, text string, before, after []string) {
+func extractLineWithContext(content []byte, offset, contextLines int) (int, string, []string, []string) {
 	nl := []byte{'\n'}
 	prefix := content[:offset]
-	lineNum = 1 + bytes.Count(prefix, nl)
+	lineNum := 1 + bytes.Count(prefix, nl)
 
 	prevLines, _, hasPrev := bytes.CutLast(prefix, nl)
 	lineStart := 0
@@ -445,11 +445,12 @@ func extractLineWithContext(content []byte, offset, contextLines int) (lineNum i
 	}
 	lineSuffix, rest, _ := bytes.Cut(content[offset:], nl)
 	lineEnd := offset + len(lineSuffix)
-	text = annotationLineText(content[lineStart:lineEnd])
+	text := annotationLineText(content[lineStart:lineEnd])
 	if contextLines <= 0 {
 		return lineNum, text, nil, nil
 	}
 
+	var before, after []string
 	for range contextLines {
 		if !hasPrev {
 			break

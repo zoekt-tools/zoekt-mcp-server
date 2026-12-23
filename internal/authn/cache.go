@@ -59,7 +59,8 @@ func (c *cache) verify(ctx context.Context, token string) (identity, error) {
 	case <-ctx.Done():
 		return identity{}, ctx.Err()
 	case res := <-result:
-		return res.Val.(identity), res.Err
+		id, _ := res.Val.(identity)
+		return id, res.Err
 	}
 }
 

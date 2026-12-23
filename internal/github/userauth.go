@@ -128,9 +128,12 @@ func (a *UserAuth) exchange(ctx context.Context, code, verifier, redirectURI str
 func (a *UserAuth) revoke(ctx context.Context, token string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestTimeout)
 	defer cancel()
-	body, _ := json.Marshal(map[string]string{"access_token": token})
-	path := "/applications/" + url.PathEscape(a.clientID) + "/token"
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, a.api.url(path, nil), bytes.NewReader(body))
+	body, err := json.Marshal(map[string]string{"access_token": token})
+	var req *http.Request
+	if err == nil {
+		path := "/applications/" + url.PathEscape(a.clientID) + "/token"
+		req, err = http.NewRequestWithContext(ctx, http.MethodDelete, a.api.url(path, nil), bytes.NewReader(body))
+	}
 	if err == nil {
 		req.Header.Set("Content-Type", "application/json")
 		req.SetBasicAuth(a.clientID, a.secret)

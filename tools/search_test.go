@@ -67,7 +67,7 @@ Showing 2 of 3 files. Narrow the query, for example with repo: or file:, to see 
 
 func TestKeywordSearchCutsLongLinesAndStopsAtTheOutputLimit(t *testing.T) {
 	t.Parallel()
-	var files []zoekt.FileMatch
+	files := make([]zoekt.FileMatch, 0, 50)
 	for i := range 50 {
 		files = append(files, zoekt.FileMatch{
 			Repository: "github.com/org/api", FileName: fmt.Sprintf("gen/%02d.go", i),
