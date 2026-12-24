@@ -47,4 +47,4 @@ Use the [pull request template](https://github.com/zoekt-tools/.github/blob/main
 
 Keep each pull request focused on one change.
 
-Use [Conventional Commits](https://www.conventionalcommits.org/) for pull request titles and commit messages, such as `feat: add search`. Use `<type>/<kebab-case>` for branch names, such as `feat/add-search`.
+Use [Conventional Commits](https://www.conventionalcommits.org/) for pull request titles and commit messages, such as `feat: add search`.
