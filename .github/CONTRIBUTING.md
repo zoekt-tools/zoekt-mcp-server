@@ -2,7 +2,7 @@
 
 ## Build and test
 
-Use the Go version in [go.mod](go.mod). Install [pre-commit](https://pre-commit.com/), then install the Git hooks.
+Use the Go version in [go.mod](../go.mod). Install [pre-commit](https://pre-commit.com/), then install the Git hooks.
 
 ```sh
 pre-commit install
@@ -20,7 +20,7 @@ test/e2e/local.sh
 
 The E2E tests need Git, curl, and a running Docker daemon. They test the server over stdio and HTTP against Zoekt with temporary repositories.
 
-[CI](.github/workflows/ci.yaml) also runs govulncheck and builds container images. To test the container build locally, install [ko](https://ko.build), then run this command.
+[CI](workflows/ci.yaml) also runs govulncheck and builds container images. To test the container build locally, install [ko](https://ko.build), then run this command.
 
 ```sh
 KO_DOCKER_REPO=ghcr.io/zoekt-tools/zoekt-mcp-server \
@@ -29,7 +29,7 @@ KO_DOCKER_REPO=ghcr.io/zoekt-tools/zoekt-mcp-server \
 
 ## Tool schemas
 
-[schemas/](schemas) contains snapshots of the tool definitions that MCP clients receive. After you change a tool definition, update the snapshots.
+[schemas/](../schemas) contains snapshots of the tool definitions that MCP clients receive. After you change a tool definition, update the snapshots.
 
 ```sh
 UPDATE_SNAPSHOTS=true go test ./tools/...
@@ -39,11 +39,11 @@ Review the snapshot diff before you commit.
 
 ## Issues
 
-Use the [issue forms](.github/ISSUE_TEMPLATE/).
+Use the [issue forms](ISSUE_TEMPLATE/).
 
 ## Pull requests
 
-Use the [pull request template](.github/PULL_REQUEST_TEMPLATE.md).
+Use the [pull request template](https://github.com/zoekt-tools/.github/blob/main/.github/PULL_REQUEST_TEMPLATE.md).
 
 Keep each pull request focused on one change.
 
