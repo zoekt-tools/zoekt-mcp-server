@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"path"
 	"slices"
@@ -118,7 +119,7 @@ func (v View) SearchFiles(ctx context.Context, req FileSearchRequest, w Want) (H
 		return Hits{}, ErrNotFound
 	}
 	if req.MaxFiles < 0 {
-		return Hits{}, fmt.Errorf("file search: max files must not be negative")
+		return Hits{}, errors.New("file search: max files must not be negative")
 	}
 	pathSet, err := validatePaths(req.Paths)
 	if err != nil {
