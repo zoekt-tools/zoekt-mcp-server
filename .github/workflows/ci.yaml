@@ -72,13 +72,39 @@ jobs:
       - name: Test
         run: go test -race -shuffle=on ./...
 
-      - name: Run govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
 
       - name: Test end to end
         run: |
           go build -o bin/ ./cmd/...
           test/e2e/local.sh
+
+  govulncheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Run govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
   build:
     runs-on: ubuntu-latest
@@ -92,9 +118,6 @@ jobs:
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
-
-      - name: Build
-        run: go build ./...
 
       - uses: ko-build/setup-ko@v0.10
         with:
@@ -110,6 +133,8 @@ jobs:
     needs:
       - pre-commit
       - test
+      - e2e
+      - govulncheck
       - build
     runs-on: ubuntu-latest
     timeout-minutes: 5
