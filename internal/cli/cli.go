@@ -12,13 +12,8 @@ import (
 	"syscall"
 )
 
-var version = ""
-
-// Version returns the injected release version, module version, or dev.
+// Version returns the module version that the Go toolchain stamps from the VCS tag, or dev.
 func Version() string {
-	if version != "" {
-		return version
-	}
 	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
 		return info.Main.Version
 	}
