@@ -14,6 +14,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+    env:
+      KO_DOCKER_REPO: ghcr.io/${{ github.repository }}
 
     steps:
       - uses: actions/checkout@v7.0.1
@@ -25,13 +27,17 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - uses: ko-build/setup-ko@v0.10
-        with:
-          version: v0.19.1
+      - name: Log in to the container registry
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: >-
+          go tool -modfile=internal/tools/go.mod ko login ghcr.io
+          --username "$GITHUB_ACTOR" --password-stdin <<< "$GITHUB_TOKEN"
 
       - name: Build and push container image
         env:
           VERSION: ${{ github.ref_name }}
         run: >-
-          ko build --bare --platform=linux/amd64,linux/arm64
-          --tags="$GITHUB_REF_NAME" --sbom=none ./cmd/zoekt-mcp-server
+          go tool -modfile=internal/tools/go.mod ko build --bare
+          --platform=linux/amd64,linux/arm64 --tags="$GITHUB_REF_NAME"
+          --sbom=none ./cmd/zoekt-mcp-server
