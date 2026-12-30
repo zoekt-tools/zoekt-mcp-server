@@ -11,9 +11,13 @@ The server exposes a subset of the Sourcegraph MCP tools. All tools use the inde
 | `keyword_search` | `query` (required) | Matching lines grouped by file, with match counts and truncation notices. |
 | `read_file` | `repo`, `path` (required), `startLine`, `endLine`, `revision` | Numbered lines, the indexed commit, and the next `startLine`. |
 | `list_files` | `repo` (required), `path`, `revision`, `recursive` | Directories and files under `path`, or all files below it with `recursive: true`. |
-| `list_repos` | `query` (required), `limit` | Repository names, indexed commits, branch metadata, file counts, and index times. |
+| `list_repos` | `query` (required), `limit` | Repository names, indexed commits, branch metadata, file counts, index times, and SCIP status when `scip` is configured. |
+| `go_to_definition` | `repo`, `path`, `symbol` (required), `revision` | Symbol definitions across accessible indexed repositories when `scip` is configured, with Zoekt ctags fallback for repositories without a SCIP index. |
+| `find_references` | `repo`, `path`, `symbol` (required), `revision`, `limit` | Symbol references across accessible indexed repositories when `scip` is configured, with Zoekt fallback for repositories without a SCIP index. |
 
-For `list_repos`, `query` is a case-insensitive substring. Use an empty string to list all accessible repositories.
+`go_to_definition` and `find_references` are registered only when `scip` is configured. They accept the Sourcegraph MCP fields only (`additionalProperties: false`).
+
+For `list_repos`, `query` is a case-insensitive substring. Use an empty string to list all accessible repositories. When `scip` is configured, each line also shows `scip@<commit>`, `scip@<commit> (behind HEAD)`, or `no scip`.
 
 For `list_files`, `path` defaults to the repository root. Directories appear first with a trailing `/`. Each group uses sorted paths.
 
@@ -63,6 +67,9 @@ Symbol searches need an index built with ctags. The Zoekt image used by `scripts
 | File reading | 500 lines. |
 | File listing | 1000 entries. |
 | Repository listing | 50 repositories. Use `limit` to request up to 1000. |
+| Definitions (`go_to_definition`) | 10 definitions. |
+| References (`find_references`) | 10 references by default. Use `limit` to request up to 200. |
+| SCIP source snippets | 25 unique files fetched from Zoekt per call. |
 
 `count:N` requests up to N matches across the returned files, with no context. The server caps N at 1000. Each result stops at 24 KiB. Lines longer than 256 bytes end with `[cut N bytes]`.
 
@@ -82,7 +89,7 @@ Invalid queries, missing files, and invalid arguments produce tool errors that t
 
 External HTTP+JSON sidecars configured under `plugins` add read-only tools that plug into the server's fixed scoped search cycle at named extension points.
 
-Core tool names (`keyword_search`, `read_file`, `list_files`, `list_repos`), planned SCIP core tool names (`go_to_definition`, `find_references`), and retired names (`search_code`, `find_symbol`) are reserved and rejected for plugins.
+Core tool names (`keyword_search`, `read_file`, `list_files`, `list_repos`, `go_to_definition`, `find_references`) and retired names (`search_code`, `find_symbol`) are reserved and rejected for plugins.
 
 At startup, the server calls `GET <endpoint>/v1alpha1/tools` and registers only the tools allowlisted in `plugins[].tools`. Each tool descriptor declares `extensionPoints`. `pre_search` is required, and `annotate` is optional. Startup fails if any configured tool is missing, duplicated, has an invalid schema, declares invalid `extensionPoints` (empty, duplicate, unknown, or missing `pre_search`), or if the sidecar redirects.
 
@@ -246,9 +253,12 @@ A caller with no repository access receives no tool results. The response explai
 
 `zoekt-mcp-server serve` reads `-config`, which defaults to `/etc/zoekt-mcp-server/config.yaml`. `-log-level` selects `debug`, `info`, `warn`, or `error` for operational logs. The default is `info`. Audit logging is always active.
 
+`zoekt-mcp-server scip-compact` compiles `.scip` or `.scip.zst` files into an immutable SQLite query store. Pass `-staging-dir` and `-out-dir` to publish versioned snapshots with `CURRENT.json`, or pass `-out` with repeatable `-repo <name>=<scip-path>` flags (and optional `-source-root`, `-hashes`, `-commit`) for a single local SQLite file.
+
 Choose a configuration example.
 
 - [local.yaml](../examples/local.yaml) serves stdio with local authentication.
+- [local-scip.yaml](../examples/local-scip.yaml) serves stdio with local authentication and a local SCIP SQLite store.
 - [google.yaml](../examples/google.yaml) serves HTTP behind a Google-authenticated gateway.
 - [github.yaml](../examples/github.yaml) adds GitHub repository permissions.
 - [github-link.yaml](../examples/github-link.yaml) lets callers link their GitHub accounts.
@@ -257,6 +267,7 @@ Set `version: 1`. Select exactly one variant for each configuration group.
 
 | Group                                        | Variants                    |
 | -------------------------------------------- | --------------------------- |
+| `scip.source` (when `scip` is set)           | `dir` or `file`             |
 | `listen`                                     | `stdio` or `http`           |
 | `authentication`                             | `none`, `google`, or `oidc` |
 | `authorization.repositories`                 | `none` or `github`          |
@@ -271,6 +282,10 @@ Secret settings accept references such as `{file: /path/to/secret}` or `{env: VA
 | --- | --- | --- |
 | `version` | Required | `1` |
 | `zoekt.address` | Required | `host:port` of `zoekt-webserver`, which serves gRPC on its HTTP port. |
+| `scip.source.dir.path` | Required with `dir` | Snapshot directory containing `CURRENT.json` and `snapshots/`. Missing `CURRENT.json` at startup is allowed and does not fail `/readyz`. |
+| `scip.source.dir.pollInterval` | `1m` | Positive duration between `CURRENT.json` hot-reload polls. |
+| `scip.source.file.path` | Required with `file` | Path to a single immutable SCIP SQLite file. |
+| `scip.cacheBytes` | `33554432` (32 MiB) | Non-negative SQLite page cache cap in bytes. |
 | `listen.stdio` |  | `{}`. Serves one client over stdin and stdout. |
 | `listen.http.address` | `:8080` | `host:port` |
 | `listen.http.publicURL` | Required with `google` or `oidc` | The public origin, without a path. Use HTTPS for network access. The server permits HTTP only when `listen.http.address` is a loopback address. |

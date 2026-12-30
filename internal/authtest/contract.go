@@ -72,7 +72,7 @@ func CheckGoogle(t *testing.T, base, publicURL string, ti *Tokeninfo) {
 		for _, tool := range listed.Tools {
 			names = append(names, tool.Name)
 		}
-		for _, want := range tools.Tools() {
+		for _, want := range []tools.Tool{tools.KeywordSearch, tools.ReadFile, tools.ListFiles, tools.ListRepos} {
 			if !slices.Contains(names, string(want)) {
 				t.Errorf("tools/list = %v, want it to hold %s", names, want)
 			}

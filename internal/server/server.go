@@ -53,6 +53,7 @@ type Server struct {
 	// grants is nil unless authorization.repositories.github is set.
 	grants *github.Refresher
 	link   *link.Link
+	scip   *tools.SCIP
 }
 
 // New loads the credentials and identity data named in cfg and initializes
@@ -87,6 +88,12 @@ func New(ctx context.Context, cfg *config.Config, zoekt grpc.ClientConnInterface
 			plugins = append(plugins, loaded...)
 		}
 	}
+	if cfg.SCIP != nil {
+		var err error
+		if s.scip, err = openSCIP(ctx, cfg.SCIP, logger); err != nil {
+			return nil, err
+		}
+	}
 	s.authn = authn.New(cfg.Authentication, publicURL, &http.Client{Timeout: providerTimeout}, logger)
 	s.mcp = mcp.NewServer(&mcp.Implementation{Name: "zoekt-mcp-server", Version: cli.Version()}, &mcp.ServerOptions{Logger: logger})
 	err := tools.Register(s.mcp, zoekt, tools.Host{
@@ -97,11 +104,37 @@ func New(ctx context.Context, cfg *config.Config, zoekt grpc.ClientConnInterface
 		},
 		Logger:  logger,
 		Plugins: plugins,
+		SCIP:    s.scip,
 	})
 	if err != nil {
+		_ = s.Close()
 		return nil, err
 	}
 	return s, nil
+}
+
+func openSCIP(ctx context.Context, cfg *config.SCIP, logger *slog.Logger) (*tools.SCIP, error) {
+	opts := tools.SCIPOptions{
+		CacheBytes: cfg.CacheBytes,
+		Logger:     logger,
+	}
+	switch src := cfg.Source; {
+	case src.Dir != nil && src.File == nil:
+		opts.PollInterval = src.Dir.PollInterval
+		return tools.OpenSCIPDir(ctx, src.Dir.Path, opts)
+	case src.File != nil && src.Dir == nil:
+		return tools.OpenSCIPFile(ctx, src.File.Path, opts)
+	default:
+		return nil, errors.New("scip.source: exactly one of dir or file is required")
+	}
+}
+
+// Close releases resources held by the server, such as an open SCIP store.
+func (s *Server) Close() error {
+	if s.scip != nil {
+		return s.scip.Close()
+	}
+	return nil
 }
 
 func (s *Server) github(ctx context.Context, g *config.GitHub, publicURL string) (*access.GitHub, error) {
@@ -188,15 +221,20 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, "ok\n")
 }
 
-// Run serves until ctx ends. With repositories.github, it refreshes the
-// grants for as long, and returns only after the refresh has stopped.
+// Run serves until ctx ends. With repositories.github or scip, it runs their
+// background refresh loops for as long, and returns only after they stop and
+// any SCIP store is closed.
 func (s *Server) Run(ctx context.Context) error {
-	var refresh sync.WaitGroup
-	defer refresh.Wait()
-	ctx, stopRefresh := context.WithCancel(ctx)
-	defer stopRefresh()
+	defer func() { _ = s.Close() }()
+	var bg sync.WaitGroup
+	defer bg.Wait()
+	ctx, stopBG := context.WithCancel(ctx)
+	defer stopBG()
 	if s.grants != nil {
-		refresh.Go(func() { s.grants.Run(ctx) })
+		bg.Go(func() { s.grants.Run(ctx) })
+	}
+	if s.scip != nil {
+		bg.Go(func() { s.scip.Run(ctx) })
 	}
 	h := s.cfg.Listen.HTTP
 	if h == nil {

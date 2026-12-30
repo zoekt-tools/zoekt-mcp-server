@@ -90,6 +90,14 @@ func TestLoadExample(t *testing.T) {
 		t.Error("an absent authorization section must mean repositories none")
 	}
 
+	cfg, err = Load("../../examples/local-scip.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SCIP == nil || cfg.SCIP.Source.File == nil || cfg.SCIP.Source.File.Path == "" || cfg.SCIP.CacheBytes != DefaultSCIPCacheBytes {
+		t.Errorf("local-scip.yaml: got scip %+v, want file source with default cacheBytes", cfg.SCIP)
+	}
+
 	cfg, err = Load("../../examples/google.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -326,9 +334,9 @@ func TestValidationErrors(t *testing.T) {
 		{name: "tokeninfo over http", yaml: strings.Replace(google, "    allowedDomains: [example.com]\n", "    allowedDomains: [example.com]\n    tokeninfoURL: http://tokeninfo.example.com/tokeninfo\n", 1), want: "authentication.google.tokeninfoURL: only a test sets this, so it must be " + DefaultTokeninfoURL + " or a URL on a loopback host"},
 		{name: "tokeninfo on another https host", yaml: strings.Replace(google, "    allowedDomains: [example.com]\n", "    allowedDomains: [example.com]\n    tokeninfoURL: https://tokeninfo.example.com/tokeninfo\n", 1), want: "authentication.google.tokeninfoURL: only a test sets this"},
 		{name: "public URL over http on a loopback host but every interface", yaml: strings.Replace(google, "https://zoekt-mcp.example.com", "http://127.0.0.1:8080", 1), want: "must use https unless listen.http.address is a loopback address"},
-		{name: "unknown tool", yaml: strings.Replace(google, "    read_file:", "    read_files:", 1), want: "authorization.tools.read_files: unknown tool (known: keyword_search, read_file, list_files, list_repos)"},
-		{name: "renamed tool", yaml: strings.Replace(google, "    read_file:", "    search_code:", 1), want: "authorization.tools.search_code: search_code is now keyword_search (known: keyword_search, read_file, list_files, list_repos)"},
-		{name: "removed tool", yaml: strings.Replace(google, "    read_file:", "    find_symbol:", 1), want: "authorization.tools.find_symbol: find_symbol is now keyword_search with type:symbol (known: keyword_search, read_file, list_files, list_repos)"},
+		{name: "unknown tool", yaml: strings.Replace(google, "    read_file:", "    read_files:", 1), want: "authorization.tools.read_files: unknown tool (known: keyword_search, read_file, list_files, list_repos, go_to_definition, find_references)"},
+		{name: "renamed tool", yaml: strings.Replace(google, "    read_file:", "    search_code:", 1), want: "authorization.tools.search_code: search_code is now keyword_search (known: keyword_search, read_file, list_files, list_repos, go_to_definition, find_references)"},
+		{name: "removed tool", yaml: strings.Replace(google, "    read_file:", "    find_symbol:", 1), want: "authorization.tools.find_symbol: find_symbol is now keyword_search with type:symbol (known: keyword_search, read_file, list_files, list_repos, go_to_definition, find_references)"},
 		{name: "empty tool rule", yaml: strings.Replace(google, "      allowedDomains: [example.com]\n      allowedEmails: [alice@partner.example]", "      allowedDomains: []", 1), want: "authorization.tools.read_file: list at least one"},
 		{name: "uppercase email", yaml: strings.Replace(google, "alice@partner.example", "Alice@partner.example", 1), want: "allowedEmails[0]: must be a lowercase email address"},
 		{name: "tool rule without email identities", yaml: stdio + "authorization:\n  tools:\n    read_file: {allowedDomains: [example.com]}\n", want: "authorization.tools: needs google or oidc authentication"},
@@ -529,6 +537,101 @@ plugins:
 			name: "authorization.tools undeclared plugin tool",
 			yaml: google + "    undeclared_tool:\n      allowedDomains: [example.com]\n",
 			want: "authorization.tools.undeclared_tool: unknown tool",
+		},
+	}
+	for _, tt := range invalid {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Parse([]byte(tt.yaml))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("got %v, want error containing %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestSCIPConfig(t *testing.T) {
+	t.Parallel()
+
+	t.Run("dir with defaults", func(t *testing.T) {
+		t.Parallel()
+		y := stdio + `scip:
+  source:
+    dir:
+      path: /mnt/index/scip
+`
+		cfg, err := Parse([]byte(y))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.SCIP == nil || cfg.SCIP.Source.Dir == nil || cfg.SCIP.Source.File != nil {
+			t.Fatalf("scip = %+v, want dir source only", cfg.SCIP)
+		}
+		if cfg.SCIP.Source.Dir.Path != "/mnt/index/scip" || cfg.SCIP.Source.Dir.PollInterval != DefaultSCIPPollInterval || cfg.SCIP.CacheBytes != DefaultSCIPCacheBytes {
+			t.Errorf("defaults not applied: %+v", cfg.SCIP)
+		}
+	})
+
+	t.Run("file with custom cacheBytes and tool auth rules", func(t *testing.T) {
+		t.Parallel()
+		y := google + `    go_to_definition:
+      allowedDomains: [example.com]
+    find_references:
+      allowedDomains: [example.com]
+scip:
+  source:
+    file:
+      path: /tmp/scip.sqlite
+  cacheBytes: 16777216
+`
+		cfg, err := Parse([]byte(y))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.SCIP == nil || cfg.SCIP.Source.File == nil || cfg.SCIP.Source.File.Path != "/tmp/scip.sqlite" || cfg.SCIP.CacheBytes != 16<<20 {
+			t.Errorf("scip = %+v", cfg.SCIP)
+		}
+	})
+
+	invalid := []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{
+			name: "missing source",
+			yaml: stdio + "scip: {}\n",
+			want: "scip.source: one of dir or file is required",
+		},
+		{
+			name: "both dir and file",
+			yaml: stdio + "scip:\n  source:\n    dir: {path: /a}\n    file: {path: /b}\n",
+			want: "scip.source: only one of dir or file may be set",
+		},
+		{
+			name: "empty dir path",
+			yaml: stdio + "scip:\n  source:\n    dir: {}\n",
+			want: "scip.source.dir.path: required",
+		},
+		{
+			name: "negative pollInterval",
+			yaml: stdio + "scip:\n  source:\n    dir: {path: /a, pollInterval: -1s}\n",
+			want: "scip.source.dir.pollInterval: must be a positive duration",
+		},
+		{
+			name: "empty file path",
+			yaml: stdio + "scip:\n  source:\n    file: {}\n",
+			want: "scip.source.file.path: required",
+		},
+		{
+			name: "negative cacheBytes",
+			yaml: stdio + "scip:\n  source:\n    file: {path: /a}\n  cacheBytes: -1\n",
+			want: "scip.cacheBytes: must not be negative",
+		},
+		{
+			name: "unknown scip field",
+			yaml: stdio + "scip:\n  source:\n    file: {path: /a}\n  extra: true\n",
+			want: "field extra not found",
 		},
 	}
 	for _, tt := range invalid {

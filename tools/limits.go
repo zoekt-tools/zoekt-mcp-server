@@ -27,6 +27,13 @@ type Limits struct {
 	OutputBytes int
 	// Timeout bounds one call. Default 10s.
 	Timeout time.Duration
+	// Definitions is how many definitions go_to_definition shows. Default 10.
+	Definitions int
+	// References caps the limit argument of find_references. Default 200.
+	References int
+	// SnippetFiles is how many unique files go_to_definition or
+	// find_references fetches from Zoekt for source snippets. Default 25.
+	SnippetFiles int
 }
 
 var defaultLimits = Limits{
@@ -37,6 +44,9 @@ var defaultLimits = Limits{
 	Entries:        1000,
 	OutputBytes:    24 << 10,
 	Timeout:        10 * time.Second,
+	Definitions:    10,
+	References:     200,
+	SnippetFiles:   25,
 }
 
 // contextLines is fixed because one line on each side is enough to read a
@@ -63,6 +73,9 @@ func (l Limits) resolve() (Limits, error) {
 		Entries:        pick("Entries", l.Entries, d.Entries),
 		OutputBytes:    pick("OutputBytes", l.OutputBytes, d.OutputBytes),
 		Timeout:        time.Duration(pick("Timeout", int(l.Timeout), int(d.Timeout))),
+		Definitions:    pick("Definitions", l.Definitions, d.Definitions),
+		References:     pick("References", l.References, d.References),
+		SnippetFiles:   pick("SnippetFiles", l.SnippetFiles, d.SnippetFiles),
 	}
 	return out, errors.Join(errs...)
 }

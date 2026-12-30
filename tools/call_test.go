@@ -179,15 +179,23 @@ func TestEmptyScopeShowsTheReasonAndSendsNothing(t *testing.T) {
 	zoekt := &fakezoekt.Server{OnSearch: oneFile, OnList: func(query.Q) (*zoekt.RepoList, error) {
 		return &zoekt.RepoList{Repos: []*zoekt.RepoListEntry{{Repository: zoekt.Repository{Name: "github.com/org/api"}}}}, nil
 	}}
+	scipStore, err := tools.OpenSCIPDir(t.Context(), t.TempDir(), tools.SCIPOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = scipStore.Close() })
 	var access tools.Access
 	h := newHarness(t, zoekt, func(host *tools.Host) {
 		host.Policy = func(context.Context, tools.Caller, tools.Tool) (tools.Access, error) { return access, nil }
+		host.SCIP = scipStore
 	})
 	args := map[tools.Tool]map[string]any{
-		tools.KeywordSearch: {"query": needle},
-		tools.ReadFile:      {"repo": "github.com/org/api", "path": "main.go"},
-		tools.ListFiles:     {"repo": "github.com/org/api"},
-		tools.ListRepos:     {"query": ""},
+		tools.KeywordSearch:  {"query": needle},
+		tools.ReadFile:       {"repo": "github.com/org/api", "path": "main.go"},
+		tools.ListFiles:      {"repo": "github.com/org/api"},
+		tools.ListRepos:      {"query": ""},
+		tools.GoToDefinition: {"repo": "github.com/org/api", "path": "main.go", "symbol": needle},
+		tools.FindReferences: {"repo": "github.com/org/api", "path": "main.go", "symbol": needle},
 	}
 	const reason = "No GitHub account is linked to your email."
 	long := strings.Repeat("permissions are unavailable ", 100)

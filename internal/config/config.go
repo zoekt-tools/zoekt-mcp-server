@@ -24,10 +24,34 @@ const SupportedVersion = 1
 type Config struct {
 	Version        int            `yaml:"version"`
 	Zoekt          Zoekt          `yaml:"zoekt"`
+	SCIP           *SCIP          `yaml:"scip"`
 	Listen         Listen         `yaml:"listen"`
 	Authentication Authentication `yaml:"authentication"`
 	Authorization  Authorization  `yaml:"authorization"`
 	Plugins        []Plugin       `yaml:"plugins"`
+}
+
+// SCIP configures the optional pre-compiled SCIP SQLite query store.
+type SCIP struct {
+	Source     SCIPSource `yaml:"source"`
+	CacheBytes int        `yaml:"cacheBytes"`
+}
+
+// SCIPSource selects either a CURRENT.json snapshot directory or a single SQLite file.
+type SCIPSource struct {
+	Dir  *SCIPDir  `yaml:"dir"`
+	File *SCIPFile `yaml:"file"`
+}
+
+// SCIPDir loads snapshots published via CURRENT.json in Path.
+type SCIPDir struct {
+	Path         string        `yaml:"path"`
+	PollInterval time.Duration `yaml:"pollInterval"`
+}
+
+// SCIPFile loads a single immutable SCIP SQLite file.
+type SCIPFile struct {
+	Path string `yaml:"path"`
 }
 
 // Plugin configures an external HTTP+JSON tool sidecar.
@@ -207,6 +231,9 @@ const (
 	// MaxIdentityTTL bounds how long a removed or changed mapping keeps
 	// working.
 	MaxIdentityTTL = time.Hour
+
+	DefaultSCIPPollInterval = time.Minute
+	DefaultSCIPCacheBytes   = 32 << 20
 )
 
 // Load reads and validates a configuration file.
@@ -245,6 +272,12 @@ func Parse(b []byte) (*Config, error) {
 }
 
 func (c *Config) applyDefaults() {
+	if sc := c.SCIP; sc != nil {
+		setDefault(&sc.CacheBytes, DefaultSCIPCacheBytes)
+		if sc.Source.Dir != nil {
+			setDefault(&sc.Source.Dir.PollInterval, DefaultSCIPPollInterval)
+		}
+	}
 	if h := c.Listen.HTTP; h != nil {
 		setDefault(&h.Address, DefaultHTTPAddress)
 		setDefault(&h.ShutdownTimeout, DefaultShutdownTimeout)

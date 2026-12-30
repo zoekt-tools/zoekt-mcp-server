@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/zoekt-tools/zoekt-mcp-server/internal/index"
+	scipstore "github.com/zoekt-tools/zoekt-mcp-server/internal/scip"
 )
 
 // headerFooterBytes is kept free inside OutputBytes, because the header and
@@ -312,7 +313,7 @@ func renderDir(repo, prefix string, dirs, files []string, p index.Paths, l Limit
 	}
 }
 
-func renderRepos(repos []index.Repo, match string, limit int, l Limits) reply {
+func renderRepos(repos []index.Repo, scipEnabled bool, scipRepos map[string]scipstore.RepoInfo, match string, limit int, l Limits) reply {
 	if len(repos) == 0 {
 		if match != "" {
 			return reply{text: fmt.Sprintf("No repositories contain %s.", echo(match))}
@@ -323,8 +324,12 @@ func renderRepos(repos []index.Repo, match string, limit int, l Limits) reply {
 	var shown []string
 	for _, r := range repos[:min(len(repos), limit)] {
 		branches := make([]string, len(r.Branches))
+		var headCommit string
 		for i, b := range r.Branches {
 			branches[i] = b.Name + "@" + shortCommit(b.Version)
+			if b.Name == "HEAD" {
+				headCommit = b.Version
+			}
 		}
 		line := r.Name + "  " + strings.Join(branches, ",")
 		if r.DefaultBranch != "" {
@@ -333,6 +338,9 @@ func renderRepos(repos []index.Repo, match string, limit int, l Limits) reply {
 		line += fmt.Sprintf("  %s  indexed %s", plural(r.Files, "file", "files"), r.IndexedAt.UTC().Format("2006-01-02 15:04 UTC"))
 		if !r.HasSymbols {
 			line += "  no symbols"
+		}
+		if scipEnabled {
+			line += "  " + formatSCIPRepoStatus(scipRepos, r.Name, headCommit)
 		}
 		if !body.add(line) {
 			break
@@ -354,6 +362,21 @@ func renderRepos(repos []index.Repo, match string, limit int, l Limits) reply {
 		text:  join(header, body.b.String(), strings.Join(footer, "\n")),
 		facts: Facts{Results: len(shown), Repos: auditRepos(shown), Truncated: len(shown) < len(repos)},
 	}
+}
+
+func formatSCIPRepoStatus(scipRepos map[string]scipstore.RepoInfo, repoName, headCommit string) string {
+	sr, ok := scipRepos[repoName]
+	if !ok {
+		return "no scip"
+	}
+	tag := "scip"
+	if sr.CommitSHA != "" {
+		tag = "scip@" + shortCommit(sr.CommitSHA)
+	}
+	if headCommit != "" && sr.CommitSHA != "" && !strings.EqualFold(headCommit, sr.CommitSHA) {
+		tag += " (behind HEAD)"
+	}
+	return tag
 }
 
 func renderNoSymbol(searched []index.Repo) reply {

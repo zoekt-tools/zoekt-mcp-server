@@ -12,6 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/zoekt-tools/zoekt-mcp-server/internal/index"
+	scipstore "github.com/zoekt-tools/zoekt-mcp-server/internal/scip"
 )
 
 // catalog is the one list of tools. Tools, Register and the snapshots under
@@ -21,18 +22,20 @@ var catalog = []tool{
 	define(ReadFile, "Read file", readFileDescription, readFile),
 	define(ListFiles, "List files", listFilesDescription, listFiles),
 	define(ListRepos, "List repositories", listReposDescription, listRepos),
+	defineSCIP(GoToDefinition, "Go to definition", goToDefinitionDescription, goToDefinition),
+	defineSCIP(FindReferences, "Find references", findReferencesDescription, findReferences),
 }
 
 type tool struct {
-	name Tool
-	def  *mcp.Tool
-	run  func(ctx context.Context, c call, args json.RawMessage) (reply, error)
+	name      Tool
+	def       *mcp.Tool
+	run       func(ctx context.Context, c call, args json.RawMessage) (reply, error)
+	needsSCIP bool
 }
 
-// call is everything a tool body may use. index is bound to the caller's
-// Scope, and a body has no other way to reach Zoekt.
 type call struct {
 	index  index.View
+	scip   *scipstore.View
 	limits Limits
 }
 
@@ -94,6 +97,12 @@ func define[In any](name Tool, title, description string, body func(context.Cont
 	}
 }
 
+func defineSCIP[In any](name Tool, title, description string, body func(context.Context, call, In) (reply, error)) tool {
+	t := define(name, title, description, body)
+	t.needsSCIP = true
+	return t
+}
+
 func decode[In any](resolved *jsonschema.Resolved, args json.RawMessage) (In, error) {
 	var in In
 	if len(args) == 0 || string(args) == "null" {
@@ -117,6 +126,7 @@ type env struct {
 	logger *slog.Logger
 	limits Limits
 	index  *index.Client
+	scip   *scipstore.Store
 }
 
 // handler is for the raw Server.AddTool. mcp.AddTool answers schema-invalid
@@ -156,7 +166,11 @@ func (e *env) serve(ctx context.Context, t tool, req *mcp.CallToolRequest, rec *
 
 	ctx, cancel := context.WithTimeout(ctx, e.limits.Timeout)
 	defer cancel()
-	r, err := t.run(ctx, call{index: e.index.View(access.Scope.s), limits: e.limits}, req.Params.Arguments)
+	var sv *scipstore.View
+	if e.scip != nil {
+		sv = e.scip.View(access.Scope.s)
+	}
+	r, err := t.run(ctx, call{index: e.index.View(access.Scope.s), scip: sv, limits: e.limits}, req.Params.Arguments)
 	if err != nil {
 		if msg, ok := fixableMessage(err); ok {
 			rec.Outcome = ToolError

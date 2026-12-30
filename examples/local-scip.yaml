@@ -1,0 +1,23 @@
+# Serve a local MCP client over stdio with SCIP code navigation enabled.
+# Build the Zoekt and SCIP indexes first:
+#
+#   scripts/zoekt.sh sync repos.txt
+#   scripts/zoekt.sh index
+#   scripts/zoekt.sh scip
+#   scripts/zoekt.sh serve
+#
+# Update scip.source.file.path to match $ZOEKT_DATA_DIR/scip/scip.sqlite
+# (by default $HOME/.cache/zoekt-mcp-server/scip/scip.sqlite), then run:
+#
+#   zoekt-mcp-server serve -config examples/local-scip.yaml
+version: 1
+zoekt:
+  address: 127.0.0.1:6070
+scip:
+  source:
+    file:
+      path: /var/cache/zoekt-mcp-server/scip/scip.sqlite
+listen:
+  stdio: {}
+authentication:
+  none: {}

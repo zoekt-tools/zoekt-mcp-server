@@ -37,15 +37,13 @@ const (
 	Annotate ExtensionPoint = "annotate"
 )
 
-// reservedTools lists core Sourcegraph MCP tools, planned SCIP core tools, and
-// deprecated tool names that plugins may never register.
 var reservedTools = []Tool{
 	KeywordSearch,
 	ReadFile,
 	ListFiles,
 	ListRepos,
-	"go_to_definition",
-	"find_references",
+	GoToDefinition,
+	FindReferences,
 	"search_code",
 	"find_symbol",
 }

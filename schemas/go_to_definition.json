@@ -1,0 +1,37 @@
+{
+  "annotations": {
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true
+  },
+  "description": "Find the definition of a symbol used in a file at the indexed HEAD using SCIP code intelligence across accessible repositories.\nFalls back to approximate Zoekt ctags symbol search when no SCIP index is available for the repository.",
+  "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "path": {
+        "description": "File path in the repository containing the symbol usage, such as internal/server/server.go.",
+        "type": "string"
+      },
+      "repo": {
+        "description": "Repository name exactly as list_repos or keyword_search shows it, such as github.com/org/name.",
+        "type": "string"
+      },
+      "revision": {
+        "description": "HEAD, the default branch, or the indexed commit. Omit for HEAD.",
+        "type": "string"
+      },
+      "symbol": {
+        "description": "Exact symbol name in the file to find the definition for, such as NewRefresher.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "repo",
+      "path",
+      "symbol"
+    ],
+    "type": "object"
+  },
+  "name": "go_to_definition",
+  "title": "Go to definition"
+}
