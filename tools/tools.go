@@ -22,6 +22,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"google.golang.org/grpc"
@@ -68,6 +69,14 @@ func (c Caller) Domain() string {
 	return strings.ToLower(c.Email[at+1:])
 }
 
+// RepoGrant identifies a permitted repository together with optional
+// creation-time and repository-ID bounds used by Scope.ContainsAt.
+type RepoGrant struct {
+	Name      string
+	CreatedAt time.Time
+	RepoID    int64
+}
+
 // Scope is the set of repositories one call may read. The zero Scope holds
 // none, so a call with it never reaches Zoekt.
 type Scope struct{ s index.Scope }
@@ -78,6 +87,24 @@ func AllRepos() Scope { return Scope{index.All()} }
 // OnlyRepos is the named repositories, matched exactly against Zoekt's
 // repository names, such as "github.com/org/name".
 func OnlyRepos(names ...string) Scope { return Scope{index.Only(names...)} }
+
+// OnlyRepoGrants is the supplied repositories, matched exactly against Zoekt's
+// repository names, with optional creation-time and repository-ID bounds for
+// Scope.ContainsAt.
+func OnlyRepoGrants(grants ...RepoGrant) Scope {
+	if len(grants) == 0 {
+		return Scope{}
+	}
+	ig := make([]index.RepoGrant, len(grants))
+	for i, g := range grants {
+		ig[i] = index.RepoGrant{
+			Name:      g.Name,
+			CreatedAt: g.CreatedAt,
+			RepoID:    g.RepoID,
+		}
+	}
+	return Scope{index.OnlyGrants(ig...)}
+}
 
 // Union holds every repository of its arguments. It shares their sets and
 // copies nothing, so a caller may build one per call from large Scopes.
@@ -94,6 +121,14 @@ func (s Scope) Empty() bool { return s.s.Empty() }
 
 // Contains reports whether the scope permits a repository.
 func (s Scope) Contains(repo string) bool { return s.s.Contains(repo) }
+
+// ContainsAt reports whether the scope permits an artifact for repo indexed at
+// indexedAt with repository ID repoID. When a matching grant carries a non-zero
+// CreatedAt, a zero or earlier indexedAt is rejected. When both grant and
+// artifact carry non-zero repository IDs, they must match.
+func (s Scope) ContainsAt(repo string, indexedAt time.Time, repoID int64) bool {
+	return s.s.ContainsAt(repo, indexedAt, repoID)
+}
 
 // Access is what a Policy grants one call.
 type Access struct {

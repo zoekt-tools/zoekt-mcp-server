@@ -1,13 +1,30 @@
 package index
 
-import "github.com/sourcegraph/zoekt/query"
+import (
+	"time"
+
+	"github.com/sourcegraph/zoekt/query"
+)
+
+// RepoGrant identifies a permitted repository together with optional
+// creation-time and repository-ID bounds for out-of-band artifacts.
+type RepoGrant struct {
+	Name      string
+	CreatedAt time.Time
+	RepoID    int64
+}
+
+type repoSet struct {
+	names  map[string]bool
+	grants map[string]RepoGrant
+}
 
 // Scope is a union of repository sets. Each set is immutable once built, so
 // a union shares the sets of its members instead of copying them. The zero
 // Scope holds no repositories.
 type Scope struct {
 	all  bool
-	sets []map[string]bool
+	sets []repoSet
 }
 
 // All permits every indexed repository.
@@ -22,7 +39,29 @@ func Only(names ...string) Scope {
 	for _, n := range names {
 		repos[n] = true
 	}
-	return Scope{sets: []map[string]bool{repos}}
+	return Scope{sets: []repoSet{{names: repos}}}
+}
+
+// OnlyGrants permits the supplied repositories along with their optional
+// creation-time and repository-ID bounds. Grants with an empty Name are
+// skipped.
+func OnlyGrants(grants ...RepoGrant) Scope {
+	if len(grants) == 0 {
+		return Scope{}
+	}
+	names := make(map[string]bool, len(grants))
+	byName := make(map[string]RepoGrant, len(grants))
+	for _, g := range grants {
+		if g.Name == "" {
+			continue
+		}
+		names[g.Name] = true
+		byName[g.Name] = g
+	}
+	if len(names) == 0 {
+		return Scope{}
+	}
+	return Scope{sets: []repoSet{{names: names, grants: byName}}}
 }
 
 // Union combines scopes while sharing their immutable repository sets.
@@ -43,9 +82,39 @@ func (s Scope) Contains(repo string) bool {
 		return true
 	}
 	for _, set := range s.sets {
-		if set[repo] {
+		if set.names[repo] {
 			return true
 		}
+	}
+	return false
+}
+
+// ContainsAt reports whether the scope permits an artifact for repo indexed at
+// indexedAt with repository ID repoID. When a matching grant carries a non-zero
+// CreatedAt, a zero or earlier indexedAt is rejected. When both grant and
+// artifact carry non-zero repository IDs, they must match.
+func (s Scope) ContainsAt(repo string, indexedAt time.Time, repoID int64) bool {
+	if s.all {
+		return true
+	}
+	for _, set := range s.sets {
+		if !set.names[repo] {
+			continue
+		}
+		if set.grants == nil {
+			return true
+		}
+		g, ok := set.grants[repo]
+		if !ok {
+			return true
+		}
+		if g.RepoID != 0 && repoID != 0 && g.RepoID != repoID {
+			continue
+		}
+		if !g.CreatedAt.IsZero() && (indexedAt.IsZero() || indexedAt.Before(g.CreatedAt)) {
+			continue
+		}
+		return true
 	}
 	return false
 }
@@ -62,13 +131,13 @@ func (s Scope) restrict(q query.Q) query.Q {
 		return q
 	}
 	if len(s.sets) == 1 {
-		return query.NewAnd(&query.RepoSet{Set: s.sets[0]}, q)
+		return query.NewAnd(&query.RepoSet{Set: s.sets[0].names}, q)
 	}
 	// Zoekt skips shards early only for a reposet directly under the root
 	// AND, so an OR of sets costs a check per shard but stays exact.
 	sets := make([]query.Q, len(s.sets))
 	for i, set := range s.sets {
-		sets[i] = &query.RepoSet{Set: set}
+		sets[i] = &query.RepoSet{Set: set.names}
 	}
 	return query.NewAnd(query.NewOr(sets...), q)
 }
