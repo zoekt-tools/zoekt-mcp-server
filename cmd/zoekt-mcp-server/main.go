@@ -13,7 +13,8 @@ import (
 const usage = `Usage: zoekt-mcp-server <command> [flags]
 
 Commands:
-  serve  Serve the code search tools over MCP, as the configuration says.
+  serve         Serve the code search tools over MCP, as the configuration says.
+  scip-compact  Compile SCIP indexes into an immutable SQLite query store.
 
 Run "zoekt-mcp-server <command> -h" for the flags of a command, or
 "zoekt-mcp-server -version" for the version.
@@ -32,6 +33,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "serve":
 		return serve(args[1:], stderr)
+	case "scip-compact":
+		return scipCompact(args[1:], stderr)
 	case "-h", "-help", "--help":
 		output = usage
 	case "-version", "--version":
