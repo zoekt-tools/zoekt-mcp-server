@@ -35,7 +35,7 @@ KO_DOCKER_REPO=ghcr.io/zoekt-tools/zoekt-mcp-server \
 UPDATE_SNAPSHOTS=true go test ./tools/...
 ```
 
-Review the snapshot diff before you commit.
+Review the snapshot diff before you commit. Keep tool names and arguments in the [server reference table](../docs/reference.md#tools) in sync with the snapshots.
 
 ## Issues
 

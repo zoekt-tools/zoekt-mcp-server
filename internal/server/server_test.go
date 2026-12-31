@@ -846,6 +846,64 @@ func textContent(t *testing.T, res *mcp.CallToolResult) string {
 	return tc.Text
 }
 
+func TestGitHistoryToolsOverHTTP(t *testing.T) {
+	t.Parallel()
+	const yaml = `
+version: 1
+zoekt: {address: "127.0.0.1:6070"}
+listen: {http: {address: "127.0.0.1:0"}}
+authentication: {none: {}}
+`
+	calls := []mcp.CallToolParams{
+		{Name: string(tools.ListRefs), Arguments: map[string]any{"repo": repo}},
+		{Name: string(tools.CompareRevisions), Arguments: map[string]any{"repo": repo, "base": "v1", "head": "HEAD"}},
+		{Name: string(tools.CommitSearch), Arguments: map[string]any{"repos": []string{repo}}},
+	}
+	for _, tt := range []struct {
+		name   string
+		enable bool
+	}{
+		{name: "disabled"},
+		{name: "configured before first snapshot", enable: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := yaml
+			if tt.enable {
+				cfg += fmt.Sprintf("gitHistory: {path: %q}\n", t.TempDir())
+			}
+			f := newServer(t, cfg)
+			base := serveHTTP(t, f.srv.Handler())
+			client, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v0"}, nil).
+				Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: base + "/mcp"}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = client.Close() })
+			listed, err := client.ListTools(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, call := range calls {
+				present := slices.ContainsFunc(listed.Tools, func(tool *mcp.Tool) bool { return tool.Name == call.Name })
+				if present != tt.enable {
+					t.Errorf("tools/list contains %s = %t, want %t", call.Name, present, tt.enable)
+				}
+				if !present || !tt.enable {
+					continue
+				}
+				res, err := client.CallTool(t.Context(), &call)
+				if err != nil {
+					t.Fatalf("tools/call %s: %v", call.Name, err)
+				}
+				if !res.IsError || textContent(t, res) != "Git history is temporarily unavailable" {
+					t.Errorf("%s should report the missing catalog: %+v", call.Name, res)
+				}
+			}
+		})
+	}
+}
+
 func TestSCIPDirReadinessAndHotReload(t *testing.T) {
 	t.Parallel()
 	const (

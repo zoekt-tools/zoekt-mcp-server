@@ -1,6 +1,6 @@
 # zoekt-mcp-server
 
-Search and read code across repositories from an [MCP](https://modelcontextprotocol.io/) client. The server provides read-only access to a [Zoekt](https://github.com/sourcegraph/zoekt) index.
+Search and read code across repositories from an [MCP](https://modelcontextprotocol.io/) client. The server provides read-only access to a [Zoekt](https://github.com/sourcegraph/zoekt) index and optional Git history snapshots.
 
 The server connects to `zoekt-webserver` through gRPC.
 
@@ -45,11 +45,12 @@ scripts/zoekt.sh sync bin/repos.txt
 scripts/zoekt.sh index
 ```
 
-Zoekt loads the updated index automatically. Searches and reads use each repository's indexed `HEAD`.
+Zoekt loads the updated index automatically. Zoekt searches and default file reads use each repository's indexed `HEAD`.
 
 The script stores repositories and index files in `~/.cache/zoekt-mcp-server`. Set `ZOEKT_DATA_DIR` to use another directory.
 
 ## Documentation
 
 - [Server reference](docs/reference.md) covers tools, configuration, authentication, HTTP responses, and audit logs.
+- [Git history configuration](docs/reference.md#git-history) enables Git refs, revision comparisons, commit search, and historical file reads.
 - [Contributing](.github/CONTRIBUTING.md) covers development and tests.

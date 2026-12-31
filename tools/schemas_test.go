@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -84,5 +86,65 @@ func TestSchemas(t *testing.T) {
 		if name := strings.TrimSuffix(filepath.Base(f), ".json"); !slices.Contains(listed, name) {
 			t.Errorf("schemas/%s is a snapshot of no tool; delete it", f)
 		}
+	}
+}
+
+func TestReferenceToolTable(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "docs", "reference.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, ok := strings.Cut(string(data), "\n## Tools\n")
+	if !ok {
+		t.Fatal("reference is missing the Tools section")
+	}
+	table, _, _ := strings.Cut(section, "\n### ")
+	rowPattern := regexp.MustCompile("(?m)^\\|\\s*`([a-z][a-z0-9_]*)`\\s*\\|([^|]+)\\|")
+	argPattern := regexp.MustCompile("`([a-zA-Z][a-zA-Z0-9_]*)`")
+	documented := make(map[string][]string)
+	for _, row := range rowPattern.FindAllStringSubmatch(table, -1) {
+		name := row[1]
+		if _, exists := documented[name]; exists {
+			t.Errorf("duplicate Tools row for %s", name)
+		}
+		var args []string
+		for _, match := range argPattern.FindAllStringSubmatch(row[2], -1) {
+			args = append(args, match[1])
+		}
+		slices.Sort(args)
+		documented[name] = args
+	}
+	dir, err := os.OpenRoot(filepath.Join("..", "schemas"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = dir.Close() })
+	for _, tool := range tools.Tools() {
+		name := string(tool)
+		args, ok := documented[name]
+		if !ok {
+			t.Errorf("reference Tools table is missing %s", name)
+			continue
+		}
+		delete(documented, name)
+		var snapshot struct {
+			InputSchema struct {
+				Properties map[string]json.RawMessage `json:"properties"`
+			} `json:"inputSchema"`
+		}
+		data, err := dir.ReadFile(name + ".json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, &snapshot); err != nil {
+			t.Fatalf("decode %s schema: %v", name, err)
+		}
+		want := slices.Sorted(maps.Keys(snapshot.InputSchema.Properties))
+		if !slices.Equal(args, want) {
+			t.Errorf("%s reference arguments = %v, schema declares %v", name, args, want)
+		}
+	}
+	if len(documented) > 0 {
+		t.Errorf("reference Tools table lists unknown tools: %v", slices.Sorted(maps.Keys(documented)))
 	}
 }

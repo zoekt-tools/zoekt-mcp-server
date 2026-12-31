@@ -4,18 +4,21 @@ See the [quickstart](../README.md#quickstart) to build the server and connect an
 
 ## Tools
 
-The server exposes a subset of the Sourcegraph MCP tools. All tools use the indexed `HEAD` of each repository.
+The server exposes a subset of the Sourcegraph MCP tools. Zoekt searches use each repository's indexed `HEAD`. Git history tools use the repository's published Git snapshot.
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
 | `keyword_search` | `query` (required) | Matching lines grouped by file, with match counts and truncation notices. |
-| `read_file` | `repo`, `path` (required), `startLine`, `endLine`, `revision` | Numbered lines, the indexed commit, and the next `startLine`. |
+| `read_file` | `repo`, `path` (required), `startLine`, `endLine`, `revision` | Numbered lines, the commit read, and the next `startLine` when more lines remain. |
 | `list_files` | `repo` (required), `path`, `revision`, `recursive` | Directories and files under `path`, or all files below it with `recursive: true`. |
 | `list_repos` | `query` (required), `limit` | Repository names, indexed commits, branch metadata, file counts, index times, and SCIP status when `scip` is configured. |
 | `go_to_definition` | `repo`, `path`, `symbol` (required), `revision` | Symbol definitions and SCIP implementations across accessible indexed repositories when `scip` is configured, with Zoekt ctags fallback for repositories without a SCIP index. |
 | `find_references` | `repo`, `path`, `symbol` (required), `revision`, `limit` | Direct and 1-hop SCIP-related symbol references (when the indexer emits `is_reference`) across accessible indexed repositories when `scip` is configured, with Zoekt fallback for repositories without a SCIP index. |
+| `list_refs` | `repo` (required), `tagsOnly`, `headsOnly`, `containsCommit`, `revisions`, `count` | Branch and tag refs with object IDs. |
+| `compare_revisions` | `repo`, `base`, `head` (required), `first`, `after` | File diffs between two revisions and a cursor when another page is available. |
+| `commit_search` | `repos` (required), `messageTerms`, `authors`, `files`, `after`, `before`, `revisions`, `count` | Matching commits with repository, commit ID, date, author, and subject. |
 
-`go_to_definition` and `find_references` are registered only when `scip` is configured. They accept the Sourcegraph MCP fields only (`additionalProperties: false`).
+Configure `scip` to register `go_to_definition` and `find_references`. Configure [Git history](#git-history) to register `list_refs`, `compare_revisions`, and `commit_search`. Configured tools appear in MCP `tools/list` and are available through `tools/call` over both stdio and HTTP.
 
 For `list_repos`, `query` is a case-insensitive substring. Use an empty string to list all accessible repositories. When `scip` is configured, each line also shows `scip@<commit>`, `scip@<commit> (behind HEAD)`, or `no scip`.
 
@@ -55,21 +58,32 @@ Symbol searches need an index built with ctags. The Zoekt image used by `scripts
 
 ### Revisions
 
-`revision` and `rev:` accept `HEAD`, the recorded default branch, or an indexed commit prefix of at least seven hexadecimal digits. The server rejects revisions that do not identify the indexed `HEAD`.
+`keyword_search`, `list_files`, `go_to_definition`, and `find_references` accept the indexed `HEAD`, the recorded default branch, or an indexed commit prefix of at least seven hexadecimal digits. `read_file` accepts the same revisions when `gitHistory` is absent.
+
+With `gitHistory` configured, omit `revision` or use `HEAD` in `read_file` to read from Zoekt. An explicit branch, tag, or commit identifies a version in the Git snapshot. The server uses Zoekt when the resolved commit matches the indexed `HEAD` and reads the file from Git for other commits.
 
 `scripts/zoekt.sh sync` records the default branch as `zoekt.default-branch` in each mirror. The indexer copies this value into the index. Existing indexes receive it when the next commit triggers indexing. Without this metadata, use `HEAD` or the indexed commit.
+
+### Git history queries
+
+- `list_refs` lists branches and tags. Use `tagsOnly` or `headsOnly` to select one kind, `containsCommit` to select refs that contain a commit, or `revisions` to match names or ref globs.
+- `compare_revisions` compares the trees at `base` and `head`. Each accepts a branch, tag, or commit. Pass the returned cursor as `after` to continue through changed files.
+- `commit_search` searches up to 20 named repositories. `revisions` accepts branches, tags, commits, or ref globs and defaults to the Git snapshot's `HEAD`. All message terms must match. Any author name or email substring may match. `files` takes literal repository-relative paths. `after` and `before` bound the commit date and accept `YYYY-MM-DD` in UTC or an RFC3339 timestamp.
 
 ### Result limits
 
 | Result | Default limit |
 | --- | --- |
 | Keyword search | 15 files, 3 matching lines per file, with one context line on each side. |
-| File reading | 500 lines. |
+| File reading | 500 lines. Git history reads accept text files up to 8 MiB. |
 | File listing | 1000 entries. |
 | Repository listing | 50 repositories. Use `limit` to request up to 1000. |
 | Definitions (`go_to_definition`) | 10 definitions. |
 | References (`find_references`) | 10 references by default. Use `limit` to request up to 200. |
 | SCIP source snippets | 25 unique files fetched from Zoekt per call. |
+| Git ref listing (`list_refs`) | 50 refs. Use `count` to request up to 100. |
+| Revision comparison (`compare_revisions`) | 50 changed files per page. Use `first` to request up to 100. |
+| Commit search (`commit_search`) | 50 commits across the requested repositories. Use `count` to request up to 100. |
 
 `count:N` requests up to N matches across the returned files, with no context. The server caps N at 1000. Each result stops at 24 KiB. Lines longer than 256 bytes end with `[cut N bytes]`.
 
@@ -81,15 +95,15 @@ The configuration file cannot change these limits. Programs that embed the tools
 
 ### Errors and schemas
 
-Invalid queries, missing files, and invalid arguments produce tool errors that the client can correct. Zoekt failures and timeouts produce errors with a call ID. Use that ID to find the corresponding log entry.
+Invalid queries, missing files, and invalid arguments produce tool errors that the client can correct. Unexpected backend failures and timeouts produce errors with a call ID. Use that ID to find the corresponding log entry.
 
-[schemas/](../schemas) contains the tool definitions that MCP clients receive. The [tools package](../tools) registers them on an MCP server. See [ExampleRegister](../tools/example_test.go) for use with a custom transport and authentication.
+[schemas/](../schemas) contains the tool definitions that MCP clients receive. The core tools reject undeclared arguments (`additionalProperties: false`). The [tools package](../tools) registers the tools on an MCP server. See [ExampleRegister](../tools/example_test.go) for use with a custom transport and authentication.
 
 ### Plugins (experimental `v1alpha1`)
 
 External HTTP+JSON sidecars configured under `plugins` add read-only tools that plug into the server's fixed scoped search cycle at named extension points.
 
-Core tool names (`keyword_search`, `read_file`, `list_files`, `list_repos`, `go_to_definition`, `find_references`) and retired names (`search_code`, `find_symbol`) are reserved and rejected for plugins.
+The [core tool names](#tools) and the retired names `search_code` and `find_symbol` are reserved and rejected for plugins.
 
 At startup, the server calls `GET <endpoint>/v1alpha1/tools` and registers only the tools allowlisted in `plugins[].tools`. Each tool descriptor declares `extensionPoints`. `pre_search` is required, and `annotate` is optional. Startup fails if any configured tool is missing, duplicated, has an invalid schema, declares invalid `extensionPoints` (empty, duplicate, unknown, or missing `pre_search`), or if the sidecar redirects.
 
@@ -177,6 +191,8 @@ The server combines two sources.
 The server reads GitHub at startup and every `refresh` interval. Tool calls use stored snapshots. Repository names match without regard to case. An indexed repository must also appear in GitHub's repository list.
 
 When an organization's base permission is exactly `read`, `write`, or `admin`, every member can read its indexed repositories. Otherwise, access follows collaborators returned with `affiliation=all` and `permissions.pull: true`. An index older than the repository's GitHub creation time contributes no results until Zoekt indexes the repository again.
+
+Git history also checks the snapshot's repository ID and acquisition time against the caller's GitHub repository grant.
 
 An organization replaces its snapshot only after all GitHub calls succeed. A `403`, `404`, redirect, or rate limit fails that refresh. The previous snapshot remains valid until `maxStale`. After that, the organization contributes no repositories. Access removals take up to `refresh` plus one refresh duration during successful refreshes. During failures, they take up to `maxStale` plus one refresh duration.
 
@@ -286,6 +302,8 @@ Secret settings accept references such as `{file: /path/to/secret}` or `{env: VA
 | `scip.source.dir.pollInterval` | `1m` | Positive duration between `CURRENT.json` hot-reload polls. |
 | `scip.source.file.path` | Required with `file` | Path to a single immutable SCIP SQLite file. |
 | `scip.cacheBytes` | `33554432` (32 MiB) | Non-negative SQLite page cache cap in bytes. |
+| `gitHistory.path` | Required with `gitHistory` | Read-only directory for `CURRENT.json` and bare repository snapshots. |
+| `gitHistory.pollInterval` | `1m` | Positive duration between Git history catalog polls, at most `5m`. |
 | `listen.stdio` |  | `{}`. Serves one client over stdin and stdout. |
 | `listen.http.address` | `:8080` | `host:port` |
 | `listen.http.publicURL` | Required with `google` or `oidc` | The public origin, without a path. Use HTTPS for network access. The server permits HTTP only when `listen.http.address` is a loopback address. |
@@ -335,6 +353,18 @@ Use `keyword_search` for text and symbol searches. The server rejects the replac
 | `0` | Stopped by `SIGINT` or `SIGTERM`. Over HTTP, requests in flight finished first. |
 | `1` | Startup, serving, or shutdown failed. Causes include unreadable credentials or identity data, a listener failure, and requests still running after `shutdownTimeout`. |
 | `2` | No command or an unknown one, a bad flag or log level, or a configuration file that is missing or invalid. |
+
+### Git history
+
+Configure `gitHistory` to enable the [Git history tools](#git-history-queries) and historical reads through `read_file`.
+
+```yaml
+gitHistory:
+  path: /mnt/git-history
+  pollInterval: 1m
+```
+
+The server needs Git on its `PATH`. The snapshot directory must exist at startup. It can be empty while the server waits for the publisher to write `CURRENT.json`. After a reload failure, the server can use the catalog for up to 10 minutes from its last successful read.
 
 ## Responses
 
@@ -401,13 +431,13 @@ The server writes JSON lines to stderr after parsing command-line flags. Operati
 
 | Field | Value |
 | --- | --- |
-| `call_id` | Random for each call. A tool error from a Zoekt failure or a timeout shows it to the caller. |
+| `call_id` | Random for each call. A tool error from an unexpected backend failure or a timeout shows it to the caller. |
 | `tool` | The tool name. |
 | `caller_subject` | The identity provider's `sub`, or `local` with `none`. |
 | `caller_email` | The verified email, or empty with `none`. |
-| `outcome` | `ok` for success. `tool_error` for correctable input. `error` for a Zoekt failure or timeout. `denied` when policy refuses the call before argument processing. |
+| `outcome` | `ok` for success. `tool_error` for a caller-correctable error. `error` for an unexpected backend failure or timeout. `denied` when policy refuses the call before argument processing. |
 | `duration_ms` | How long the call took. |
-| `results` | How many files, lines, paths, or repositories the result showed. |
+| `results` | The number of items shown, such as files, lines, refs, or commits. |
 | `repos` | The repositories of the items shown, sorted, at most 20. |
 | `truncated` | `true` when the result says that it left items out. |
 | `github_user` | With `github`, the caller's numeric GitHub user ID, `unlinked` when the identity source has none, or `unknown` when the lookup failed. |
@@ -419,6 +449,7 @@ The server exposes no metrics endpoint. Monitor these responses and log messages
 
 - `/readyz` returns `503` and logs `not ready` when Zoekt is unreachable.
 - Audit records with `"outcome":"error"` indicate tool failures. Match `call_id` with `tool call failed` to find the cause.
+- `Git history catalog reload failed` reports a failed read or validation of `CURRENT.json`.
 - Google verification warnings include `tokeninfo request failed`, `tokeninfo answered with an unexpected status`, and `tokeninfo answer is not the expected JSON`. Uncached tokens receive `500` during verification failures.
 - `OIDC signing keys not fetched` reports a key request failure. Requests receive `500` while the server has no keys.
 - `github refresh failed; keeping the last snapshot until maxStale` reports refresh failures with the organization and previous snapshot age. An organization contributes no repositories after `maxStale`. Successful refreshes log `github refreshed`.
@@ -427,17 +458,3 @@ The server exposes no metrics endpoint. Monitor these responses and log messages
 - `github user token not revoked` means revocation failed. The server discards the token, but GitHub can still accept it until expiry.
 - `bearer token rejected` and `caller refused` identify token and domain refusals with predefined reasons. Requests without bearer tokens produce no authentication log.
 - `invalid token: issued to another OAuth client` indicates that the gateway uses an OAuth client different from `clientID`.
-
-### Git history
-
-Configure `gitHistory` to add `list_refs`, `compare_revisions`, and `commit_search`, and to let `read_file` use branches, tags, and commits.
-
-```yaml
-gitHistory:
-  path: /mnt/git-history
-  pollInterval: 1m
-```
-
-The path is a read-only snapshot directory with `CURRENT.json` and immutable bare repositories. The server needs Git on its PATH. Each tool uses the caller's repository grants, including the GitHub repository ID and creation-time bound. A directory without a published catalog can start and load it later.
-
-`list_refs` uses `count` for the maximum number of refs. `compare_revisions` compares the two trees and returns a cursor for the next page of changed files. `commit_search` takes up to 20 named repositories. Message terms all match, authors match by name or email substring, and file filters are literal repository-relative paths. Dates use UTC for date-only values or RFC3339 timestamps. Use `HEAD` or omit `revision` in `read_file` to read from Zoekt.
