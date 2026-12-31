@@ -96,6 +96,12 @@ func TestSCIPCompactCLIFlags(t *testing.T) {
 			wantCode:   2,
 			wantStderr: "unexpected arguments",
 		},
+		{
+			name:       "invalid repo name for source-root",
+			args:       []string{"scip-compact", "-out", "/tmp/x.sqlite", "-repo", "../escape=/tmp/a.scip", "-source-root", "/tmp/src"},
+			wantCode:   2,
+			wantStderr: "invalid repo name",
+		},
 	}
 
 	for _, tt := range tests {

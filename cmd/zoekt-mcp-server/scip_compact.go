@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,11 +26,16 @@ type repoMapping struct {
 }
 
 func (f *repoMappingFlag) String() string {
-	parts := make([]string, len(f.entries))
+	var b strings.Builder
 	for i, e := range f.entries {
-		parts[i] = e.repo + "=" + e.path
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(e.repo)
+		b.WriteByte('=')
+		b.WriteString(e.path)
 	}
-	return strings.Join(parts, ",")
+	return b.String()
 }
 
 func (f *repoMappingFlag) Set(val string) error {
@@ -138,8 +144,7 @@ func scipCompact(args []string, stderr io.Writer) int {
 }
 
 func buildRepoInputs(repos, hashes []repoMapping, sourceRoot, commitSHA string) ([]scip.RepoInput, error) {
-	byName := make(map[string]*scip.RepoInput)
-	var order []string
+	byName := make(map[string]*scip.RepoInput, len(repos))
 	now := time.Now().UTC()
 
 	for _, r := range repos {
@@ -151,7 +156,6 @@ func buildRepoInputs(repos, hashes []repoMapping, sourceRoot, commitSHA string) 
 				IndexedAt: now,
 			}
 			byName[r.repo] = in
-			order = append(order, r.repo)
 		}
 		in.SCIPPaths = append(in.SCIPPaths, r.path)
 	}
@@ -164,15 +168,18 @@ func buildRepoInputs(repos, hashes []repoMapping, sourceRoot, commitSHA string) 
 		in.HashesPaths = append(in.HashesPaths, h.path)
 	}
 
-	slices.Sort(order)
-	out := make([]scip.RepoInput, 0, len(order))
-	for _, name := range order {
+	out := make([]scip.RepoInput, 0, len(byName))
+	for _, name := range slices.Sorted(maps.Keys(byName)) {
 		in := byName[name]
 		if sourceRoot != "" {
-			candidate := filepath.Join(sourceRoot, filepath.FromSlash(name))
+			relName := filepath.FromSlash(name)
+			if !filepath.IsLocal(relName) {
+				return nil, fmt.Errorf("invalid repo name %q for -source-root", name)
+			}
+			candidate := filepath.Join(sourceRoot, relName)
 			if info, err := os.Stat(candidate); err == nil && info.IsDir() {
 				in.SourceDir = candidate
-			} else if len(order) == 1 {
+			} else if len(byName) == 1 {
 				in.SourceDir = sourceRoot
 			}
 		}

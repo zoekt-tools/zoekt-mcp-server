@@ -712,11 +712,9 @@ func TestStagingDirHotReloadAndGC(t *testing.T) {
 
 	runCtx, cancelRun := context.WithCancel(ctx)
 	var runWG sync.WaitGroup
-	runWG.Add(1)
-	go func() {
-		defer runWG.Done()
+	runWG.Go(func() {
 		store.Run(runCtx)
-	}()
+	})
 	t.Cleanup(func() {
 		cancelRun()
 		runWG.Wait()
@@ -730,31 +728,29 @@ func TestStagingDirHotReloadAndGC(t *testing.T) {
 	waitForSnapshot(t, store, rep1.SnapshotID)
 
 	readerCtx, stopReaders := context.WithCancel(ctx)
-	var readerErr atomic.Value
+	var readerErr atomic.Pointer[error]
 	var readerQueries atomic.Int64
 	var readersWG sync.WaitGroup
 	for range 8 {
-		readersWG.Add(1)
-		go func() {
-			defer readersWG.Done()
+		readersWG.Go(func() {
 			for readerCtx.Err() == nil {
 				if _, err := allView.Document(ctx, "github.com/org/svc", "svc.go"); err != nil {
-					readerErr.Store(err)
+					readerErr.CompareAndSwap(nil, new(err))
 					return
 				}
 				defs, err := allView.Definitions(ctx, "github.com/org/svc", "svc.go", "scip-go gomod github.com/org/svc v1.0.0 svc/Serve().", 5)
 				if err != nil || len(defs.Definitions) != 1 {
-					readerErr.Store(errors.New("unexpected definitions during hot reload"))
+					readerErr.CompareAndSwap(nil, new(errors.New("unexpected definitions during hot reload")))
 					return
 				}
 				refs, err := allView.References(ctx, "github.com/org/svc", "svc.go", "scip-go gomod github.com/org/svc v1.0.0 svc/Serve().", 5)
 				if err != nil || len(refs.References) != 1 {
-					readerErr.Store(errors.New("unexpected references during hot reload"))
+					readerErr.CompareAndSwap(nil, new(errors.New("unexpected references during hot reload")))
 					return
 				}
 				readerQueries.Add(1)
 			}
-		}()
+		})
 	}
 
 	var lastSnapID string
@@ -774,8 +770,8 @@ func TestStagingDirHotReloadAndGC(t *testing.T) {
 
 	stopReaders()
 	readersWG.Wait()
-	if errVal := readerErr.Load(); errVal != nil {
-		t.Fatalf("concurrent reader failed during hot reload: %v", errVal)
+	if errPtr := readerErr.Load(); errPtr != nil {
+		t.Fatalf("concurrent reader failed during hot reload: %v", *errPtr)
 	}
 	if readerQueries.Load() == 0 {
 		t.Fatalf("concurrent readers executed 0 queries")
@@ -818,12 +814,440 @@ func TestStagingDirHotReloadAndGC(t *testing.T) {
 		StartedAt:     time.Now().UTC().Add(time.Hour),
 		RepoCount:     1,
 	}
-	raw, _ := json.Marshal(future)
+	raw, err := json.Marshal(future)
+	if err != nil {
+		t.Fatalf("marshal future manifest: %v", err)
+	}
 	if err := os.WriteFile(filepath.Join(outDir, "CURRENT.json"), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := scip.CompactStagingDir(ctx, stagingDir, outDir); !errors.Is(err, scip.ErrStaleSnapshot) {
 		t.Fatalf("stale publish err = %v, want ErrStaleSnapshot", err)
+	}
+}
+
+func TestConcurrentRunAndClose(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	tmp := t.TempDir()
+	stagingDir := filepath.Join(tmp, "staging")
+	outDir := filepath.Join(tmp, "out")
+
+	const (
+		commit = "1111111111111111111111111111111111111111"
+		sym    = "scip-go gomod github.com/org/race v1.0.0 race/Run()."
+	)
+	srcMetaDir := filepath.Join(stagingDir, "src", "org", "race")
+	if err := os.MkdirAll(srcMetaDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	metaBytes, err := json.Marshal(scip.SourceMetadata{
+		Repo:          "github.com/org/race",
+		GitHubRepoID:  77,
+		Commit:        commit,
+		DefaultBranch: "main",
+		Languages:     []string{"Go"},
+		FetchedAt:     time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcMetaDir, "source.json"), metaBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeSCIPFile(t, filepath.Join(stagingDir, "raw", "org", "race"), commit+"-1.scip.zst", &scippb.Index{
+		Documents: []*scippb.Document{{
+			RelativePath: "race.go",
+			Language:     "Go",
+			Occurrences: []*scippb.Occurrence{
+				{Range: []int32{1, 5, 8}, Symbol: sym, SymbolRoles: int32(scippb.SymbolRole_Definition)},
+			},
+		}},
+	}, true)
+
+	if _, err := scip.CompactStagingDir(ctx, stagingDir, outDir); err != nil {
+		t.Fatalf("CompactStagingDir initial: %v", err)
+	}
+
+	for range 5 {
+		store, err := scip.OpenDir(ctx, outDir, scip.Options{
+			PollInterval: time.Millisecond,
+			Logger:       slog.New(slog.DiscardHandler),
+		})
+		if err != nil {
+			t.Fatalf("OpenDir: %v", err)
+		}
+
+		runCtx, cancelRun := context.WithCancel(ctx)
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			store.Run(runCtx)
+		})
+		wg.Go(func() {
+			view := store.View(index.All())
+			for runCtx.Err() == nil {
+				_, _ = view.Repos(ctx)
+				_, _ = view.Definitions(ctx, "github.com/org/race", "race.go", sym, 5)
+			}
+		})
+
+		if _, err := scip.CompactStagingDir(ctx, stagingDir, outDir); err != nil {
+			cancelRun()
+			wg.Wait()
+			t.Fatalf("CompactStagingDir reload: %v", err)
+		}
+		if err := store.Close(); err != nil {
+			cancelRun()
+			wg.Wait()
+			t.Fatalf("Store.Close: %v", err)
+		}
+		cancelRun()
+		wg.Wait()
+
+		if _, err := store.View(index.All()).Repos(ctx); !errors.Is(err, scip.ErrUnavailable) {
+			t.Fatalf("Repos after Close: err = %v, want ErrUnavailable", err)
+		}
+	}
+}
+
+func TestSymlinkEscapeRejected(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	tmp := t.TempDir()
+
+	const (
+		commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		sym    = "scip-go gomod github.com/org/esc v1.0.0 esc/Fn()."
+	)
+	idx := &scippb.Index{
+		Documents: []*scippb.Document{{
+			RelativePath: "esc.go",
+			Language:     "Go",
+			Occurrences: []*scippb.Occurrence{
+				{Range: []int32{1, 5, 7}, Symbol: sym, SymbolRoles: int32(scippb.SymbolRole_Definition)},
+			},
+		}},
+	}
+	outsideSCIP := writeSCIPFile(t, filepath.Join(tmp, "outside"), commit+"-1.scip.zst", idx, true)
+	outsideDB := filepath.Join(tmp, "outside", "outside.sqlite")
+	if _, err := scip.CompactFiles(ctx, outsideDB, []scip.RepoInput{
+		{Name: "github.com/org/esc", SCIPPaths: []string{outsideSCIP}},
+	}); err != nil {
+		t.Fatalf("CompactFiles outside: %v", err)
+	}
+
+	t.Run("CURRENT.json sqlite_path symlink escape", func(t *testing.T) {
+		outDir := filepath.Join(tmp, "out-symlink")
+		if err := os.MkdirAll(filepath.Join(outDir, "snapshots"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsideDB, filepath.Join(outDir, "snapshots", "escape.sqlite")); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(scip.CurrentManifest{
+			SchemaVersion: scip.SchemaVersion,
+			SnapshotID:    "snap-escape",
+			SQLitePath:    "snapshots/escape.sqlite",
+			StartedAt:     time.Now().UTC(),
+			RepoCount:     1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(outDir, "CURRENT.json"), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := scip.OpenDir(ctx, outDir, scip.Options{Logger: slog.New(slog.DiscardHandler)}); err == nil {
+			t.Fatalf("OpenDir accepted symlink escaping outDir, want error")
+		}
+	})
+
+	t.Run("CURRENT.json sqlite_path directory rejected", func(t *testing.T) {
+		outDir := filepath.Join(tmp, "out-dir-path")
+		if err := os.MkdirAll(filepath.Join(outDir, "snapshots", "adir"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(scip.CurrentManifest{
+			SchemaVersion: scip.SchemaVersion,
+			SnapshotID:    "snap-dir",
+			SQLitePath:    "snapshots/adir",
+			StartedAt:     time.Now().UTC(),
+			RepoCount:     1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(outDir, "CURRENT.json"), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := scip.OpenDir(ctx, outDir, scip.Options{Logger: slog.New(slog.DiscardHandler)}); err == nil {
+			t.Fatalf("OpenDir accepted directory sqlite_path, want error")
+		}
+	})
+
+	t.Run("staging src source.json symlink escape", func(t *testing.T) {
+		stagingDir := filepath.Join(tmp, "staging-src-symlink")
+		outDir := filepath.Join(tmp, "staging-src-out")
+		outsideMeta := filepath.Join(tmp, "outside", "source.json")
+		metaBytes, err := json.Marshal(scip.SourceMetadata{
+			Repo:   "github.com/org/esc",
+			Commit: commit,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(outsideMeta, metaBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		srcRepoDir := filepath.Join(stagingDir, "src", "org", "esc")
+		if err := os.MkdirAll(srcRepoDir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsideMeta, filepath.Join(srcRepoDir, "source.json")); err != nil {
+			t.Fatal(err)
+		}
+		writeSCIPFile(t, filepath.Join(stagingDir, "raw", "org", "esc"), commit+"-1.scip.zst", idx, true)
+
+		rep, err := scip.CompactStagingDir(ctx, stagingDir, outDir)
+		if err != nil {
+			t.Fatalf("CompactStagingDir: %v", err)
+		}
+		if rep.RepoCount != 0 || len(rep.Skipped) != 1 {
+			t.Fatalf("expected symlinked source.json to be skipped, got RepoCount=%d Skipped=%+v", rep.RepoCount, rep.Skipped)
+		}
+	})
+
+	t.Run("staging raw file and dir symlink escape", func(t *testing.T) {
+		stagingDir := filepath.Join(tmp, "staging-raw-symlink")
+		outDir := filepath.Join(tmp, "staging-raw-out")
+
+		writeMeta := func(rel, repo string) {
+			t.Helper()
+			dir := filepath.Join(stagingDir, "src", rel)
+			if err := os.MkdirAll(dir, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			b, err := json.Marshal(scip.SourceMetadata{Repo: repo, Commit: commit})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "source.json"), b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		writeMeta("org/file-esc", "github.com/org/file-esc")
+		rawFileEscDir := filepath.Join(stagingDir, "raw", "org", "file-esc")
+		if err := os.MkdirAll(rawFileEscDir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsideSCIP, filepath.Join(rawFileEscDir, commit+"-1.scip.zst")); err != nil {
+			t.Fatal(err)
+		}
+
+		writeMeta("org/dir-esc", "github.com/org/dir-esc")
+		if err := os.Symlink(filepath.Join(tmp, "outside"), filepath.Join(stagingDir, "raw", "org", "dir-esc")); err != nil {
+			t.Fatal(err)
+		}
+
+		rep, err := scip.CompactStagingDir(ctx, stagingDir, outDir)
+		if err != nil {
+			t.Fatalf("CompactStagingDir: %v", err)
+		}
+		if rep.RepoCount != 0 || len(rep.Skipped) != 2 {
+			t.Fatalf("expected both raw symlink escapes to be skipped, got RepoCount=%d Skipped=%+v", rep.RepoCount, rep.Skipped)
+		}
+	})
+}
+
+func TestMultiSCIPFileDocumentMerge(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	tmp := t.TempDir()
+
+	const (
+		symOne = "scip-go gomod github.com/org/multi v1.0.0 pkg/One()."
+		symTwo = "scip-go gomod github.com/org/multi v1.0.0 pkg/Two()."
+	)
+	part1 := writeSCIPFile(t, tmp, "part1.scip.zst", &scippb.Index{
+		Metadata: &scippb.Metadata{ToolInfo: &scippb.ToolInfo{Name: "scip-go", Version: "0.1.0"}},
+		Documents: []*scippb.Document{{
+			RelativePath: "pkg/shared.go",
+			Language:     "Go",
+			Symbols: []*scippb.SymbolInformation{{
+				Symbol:      symOne,
+				DisplayName: "One",
+			}},
+			Occurrences: []*scippb.Occurrence{
+				{Range: []int32{5, 5, 8}, Symbol: symOne, SymbolRoles: int32(scippb.SymbolRole_Definition)},
+			},
+		}},
+	}, true)
+	part2 := writeSCIPFile(t, tmp, "part2.scip.zst", &scippb.Index{
+		Metadata: &scippb.Metadata{ToolInfo: &scippb.ToolInfo{Name: "scip-extra", Version: "0.2.0"}},
+		Documents: []*scippb.Document{{
+			RelativePath: "pkg/shared.go",
+			Language:     "Go",
+			Symbols: []*scippb.SymbolInformation{{
+				Symbol:      symTwo,
+				DisplayName: "Two",
+			}},
+			Occurrences: []*scippb.Occurrence{
+				{Range: []int32{15, 5, 8}, Symbol: symTwo, SymbolRoles: int32(scippb.SymbolRole_Definition)},
+				{Range: []int32{20, 2, 5}, Symbol: symOne, SymbolRoles: int32(scippb.SymbolRole_ReadAccess)},
+			},
+		}},
+	}, true)
+
+	outDB := filepath.Join(tmp, "merged.sqlite")
+	rep, err := scip.CompactFiles(ctx, outDB, []scip.RepoInput{{
+		Name:      "github.com/org/multi",
+		SCIPPaths: []string{part1, part2},
+	}})
+	if err != nil {
+		t.Fatalf("CompactFiles: %v", err)
+	}
+	if rep.RepoCount != 1 || rep.DocCount != 1 || len(rep.Skipped) != 0 {
+		t.Fatalf("unexpected report: %+v", rep)
+	}
+
+	store, err := scip.OpenFile(ctx, outDB, scip.Options{Logger: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatalf("OpenFile: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	view := store.View(index.All())
+	doc, err := view.Document(ctx, "github.com/org/multi", "pkg/shared.go")
+	if err != nil {
+		t.Fatalf("Document: %v", err)
+	}
+	if len(doc.Proto.GetOccurrences()) != 3 {
+		t.Fatalf("merged occurrences = %d, want 3", len(doc.Proto.GetOccurrences()))
+	}
+	if len(doc.Proto.GetSymbols()) != 2 {
+		t.Fatalf("merged symbols = %d, want 2", len(doc.Proto.GetSymbols()))
+	}
+	if doc.Repo.ToolInfo != "scip-extra@0.2.0,scip-go@0.1.0" {
+		t.Errorf("ToolInfo = %q, want %q", doc.Repo.ToolInfo, "scip-extra@0.2.0,scip-go@0.1.0")
+	}
+
+	defsTwo, err := view.Definitions(ctx, "github.com/org/multi", "pkg/shared.go", symTwo, 5)
+	if err != nil || len(defsTwo.Definitions) != 1 || defsTwo.Definitions[0].Range.StartLine != 15 {
+		t.Fatalf("Definitions(symTwo) = (%+v, %v)", defsTwo, err)
+	}
+	refsOne, err := view.References(ctx, "github.com/org/multi", "pkg/shared.go", symOne, 5)
+	if err != nil || len(refsOne.References) != 1 || refsOne.References[0].Range.StartLine != 20 {
+		t.Fatalf("References(symOne) = (%+v, %v)", refsOne, err)
+	}
+}
+
+func TestInvalidCurrentManifest(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	t.Run("corrupt JSON", func(t *testing.T) {
+		outDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(outDir, "CURRENT.json"), []byte("{corrupt"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := scip.OpenDir(ctx, outDir, scip.Options{Logger: slog.New(slog.DiscardHandler)}); err == nil {
+			t.Fatalf("OpenDir accepted corrupt CURRENT.json, want error")
+		}
+	})
+
+	t.Run("empty snapshot_id", func(t *testing.T) {
+		outDir := t.TempDir()
+		raw, err := json.Marshal(scip.CurrentManifest{
+			SchemaVersion: scip.SchemaVersion,
+			SnapshotID:    "",
+			SQLitePath:    "snapshots/x/scip.sqlite",
+			StartedAt:     time.Now().UTC(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(outDir, "CURRENT.json"), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := scip.OpenDir(ctx, outDir, scip.Options{Logger: slog.New(slog.DiscardHandler)}); err == nil {
+			t.Fatalf("OpenDir accepted empty snapshot_id, want error")
+		}
+	})
+}
+
+func TestRepoInfoLanguagesDefensiveCopy(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	tmp := t.TempDir()
+
+	const sym = "scip-go gomod github.com/org/copy v1.0.0 copy/Fn()."
+	scipPath := writeSCIPFile(t, tmp, "copy.scip.zst", &scippb.Index{
+		Documents: []*scippb.Document{{
+			RelativePath: "copy.go",
+			Language:     "Go",
+			Occurrences: []*scippb.Occurrence{
+				{Range: []int32{1, 5, 7}, Symbol: sym, SymbolRoles: int32(scippb.SymbolRole_Definition)},
+				{Range: []int32{5, 2, 4}, Symbol: sym, SymbolRoles: int32(scippb.SymbolRole_ReadAccess)},
+			},
+		}},
+	}, true)
+
+	outDB := filepath.Join(tmp, "copy.sqlite")
+	if _, err := scip.CompactFiles(ctx, outDB, []scip.RepoInput{{
+		Name:      "github.com/org/copy",
+		Languages: []string{"Go", "SQL"},
+		SCIPPaths: []string{scipPath},
+	}}); err != nil {
+		t.Fatalf("CompactFiles: %v", err)
+	}
+
+	store, err := scip.OpenFile(ctx, outDB, scip.Options{Logger: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatalf("OpenFile: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	view := store.View(index.All())
+
+	repos, err := view.Repos(ctx)
+	if err != nil {
+		t.Fatalf("Repos: %v", err)
+	}
+	repos["github.com/org/copy"].Languages[0] = "MUTATED_REPOS"
+
+	doc, err := view.Document(ctx, "github.com/org/copy", "copy.go")
+	if err != nil {
+		t.Fatalf("Document: %v", err)
+	}
+	if doc.Repo.Languages[0] != "Go" {
+		t.Fatalf("Document saw mutated Languages[0] = %q, want Go", doc.Repo.Languages[0])
+	}
+	doc.Repo.Languages[0] = "MUTATED_DOC"
+
+	defs, err := view.Definitions(ctx, "github.com/org/copy", "copy.go", sym, 5)
+	if err != nil || len(defs.Definitions) != 1 {
+		t.Fatalf("Definitions = (%+v, %v)", defs, err)
+	}
+	if defs.Definitions[0].Repo.Languages[0] != "Go" {
+		t.Fatalf("Definitions saw mutated Languages[0] = %q, want Go", defs.Definitions[0].Repo.Languages[0])
+	}
+	defs.Definitions[0].Repo.Languages[0] = "MUTATED_DEF"
+
+	refs, err := view.References(ctx, "github.com/org/copy", "copy.go", sym, 5)
+	if err != nil || len(refs.References) != 1 {
+		t.Fatalf("References = (%+v, %v)", refs, err)
+	}
+	if refs.References[0].Repo.Languages[0] != "Go" {
+		t.Fatalf("References saw mutated Languages[0] = %q, want Go", refs.References[0].Repo.Languages[0])
+	}
+	refs.References[0].Repo.Languages[0] = "MUTATED_REF"
+
+	reposAgain, err := view.Repos(ctx)
+	if err != nil {
+		t.Fatalf("Repos again: %v", err)
+	}
+	if reposAgain["github.com/org/copy"].Languages[0] != "Go" {
+		t.Fatalf("Repos again saw mutated Languages[0] = %q, want Go", reposAgain["github.com/org/copy"].Languages[0])
 	}
 }
 

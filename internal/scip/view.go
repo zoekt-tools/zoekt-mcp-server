@@ -91,6 +91,11 @@ type ReferenceResult struct {
 	Truncated  bool
 }
 
+func (r RepoInfo) clone() RepoInfo {
+	r.Languages = slices.Clone(r.Languages)
+	return r
+}
+
 func (v *View) permitted(r RepoInfo) bool {
 	return v.scope.ContainsAt(r.Name, r.IndexedAt, r.GitHubRepoID)
 }
@@ -110,7 +115,7 @@ func (v *View) Repos(ctx context.Context) (map[string]RepoInfo, error) {
 	out := make(map[string]RepoInfo, len(snap.repos))
 	for name, r := range snap.repos {
 		if v.permitted(r) {
-			out[name] = r
+			out[name] = r.clone()
 		}
 	}
 	return out, nil
@@ -138,20 +143,17 @@ func (v *View) loadDocument(ctx context.Context, snap *snapshot, repo, path stri
 	}
 
 	var lang string
-	var hashInt int64
+	var hashBlob []byte
 	var blob []byte
 	err := snap.db.QueryRowContext(ctx,
 		`SELECT language, content_hash, doc_proto FROM documents WHERE repo_id = ? AND path = ?`,
 		r.RepoID, path,
-	).Scan(&lang, &hashInt, &blob)
+	).Scan(&lang, &hashBlob, &blob)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("scip: query document: %w", err)
-	}
-	if !v.permitted(r) {
-		return nil, ErrOutOfScope
 	}
 
 	docProto, err := decodeDocumentProto(blob)
@@ -159,10 +161,10 @@ func (v *View) loadDocument(ctx context.Context, snap *snapshot, repo, path stri
 		return nil, err
 	}
 	return &Document{
-		Repo:        r,
+		Repo:        r.clone(),
 		Path:        path,
 		Language:    lang,
-		ContentHash: sqlInt64ToUint64(hashInt),
+		ContentHash: decodeContentHash(hashBlob),
 		Proto:       docProto,
 	}, nil
 }
@@ -189,6 +191,10 @@ func (v *View) Definitions(ctx context.Context, repo, path, rawSymbol string, li
 	canonical, normKey, _, _ := CanonicalizeSymbol(rawSymbol, repo)
 	callerRepo, hasCaller := snap.repos[repo]
 	callerPermitted := hasCaller && v.permitted(callerRepo)
+	var callerRepoID int64
+	if callerPermitted {
+		callerRepoID = callerRepo.RepoID
+	}
 
 	defs, err := v.queryDefinitions(ctx, snap, false, canonical, limit)
 	if err != nil {
@@ -207,12 +213,27 @@ func (v *View) Definitions(ctx context.Context, repo, path, rawSymbol string, li
 		}
 	}
 
-	for i := range res.Definitions {
-		doc, err := v.lookupSymbolDoc(ctx, snap, res.Definitions[i].Symbol, res.Definitions[i].Repo.RepoID, callerRepo.RepoID, callerPermitted)
-		if err != nil {
-			return nil, err
+	if len(res.Definitions) > 0 {
+		type docCacheKey struct {
+			symbol string
+			repoID int64
 		}
-		res.Definitions[i].Doc = doc
+		docCache := make(map[docCacheKey]*SymbolDoc, len(res.Definitions))
+		for i := range res.Definitions {
+			key := docCacheKey{
+				symbol: res.Definitions[i].Symbol,
+				repoID: res.Definitions[i].Repo.RepoID,
+			}
+			doc, ok := docCache[key]
+			if !ok {
+				doc, err = v.lookupSymbolDoc(ctx, snap, key.symbol, key.repoID, callerRepoID)
+				if err != nil {
+					return nil, err
+				}
+				docCache[key] = doc
+			}
+			res.Definitions[i].Doc = doc
+		}
 	}
 
 	if len(res.Definitions) == 0 && callerPermitted {
@@ -263,7 +284,7 @@ func (v *View) localDefinitions(ctx context.Context, snap *snapshot, repo, path,
 			encEnd = er.End.Line
 		}
 		defs = append(defs, Definition{
-			Repo: doc.Repo,
+			Repo: doc.Repo.clone(),
 			Path: doc.Path,
 			Range: Range{
 				StartLine: r.Start.Line,
@@ -362,6 +383,9 @@ func (v *View) queryDefinitions(ctx context.Context, snap *snapshot, byNormKey b
 	defer func() { _ = rows.Close() }()
 
 	var defs []Definition
+	if limit > 0 {
+		defs = make([]Definition, 0, min(limit, 64))
+	}
 	for rows.Next() {
 		var repoID int64
 		var def Definition
@@ -377,7 +401,7 @@ func (v *View) queryDefinitions(ctx context.Context, snap *snapshot, byNormKey b
 		if !ok || !v.permitted(r) {
 			continue
 		}
-		def.Repo = r
+		def.Repo = r.clone()
 		defs = append(defs, def)
 		if limit > 0 && len(defs) >= limit {
 			break
@@ -389,7 +413,7 @@ func (v *View) queryDefinitions(ctx context.Context, snap *snapshot, byNormKey b
 	return defs, nil
 }
 
-func (v *View) lookupSymbolDoc(ctx context.Context, snap *snapshot, canonicalSymbol string, defRepoID, callerRepoID int64, callerPermitted bool) (*SymbolDoc, error) {
+func (v *View) lookupSymbolDoc(ctx context.Context, snap *snapshot, canonicalSymbol string, defRepoID, callerRepoID int64) (*SymbolDoc, error) {
 	rows, err := snap.db.QueryContext(ctx,
 		`SELECT sd.repo_id, sd.display_name, sd.kind, sd.signature, sd.documentation
 		 FROM symbols s
@@ -420,12 +444,10 @@ func (v *View) lookupSymbolDoc(ctx context.Context, snap *snapshot, canonicalSym
 		if repoID == defRepoID {
 			return &doc, nil
 		}
-		if callerPermitted && repoID == callerRepoID {
-			cp := doc
-			callerFallback = &cp
+		if callerRepoID != 0 && repoID == callerRepoID {
+			callerFallback = new(doc)
 		} else if fallback == nil {
-			cp := doc
-			fallback = &cp
+			fallback = new(doc)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -438,9 +460,6 @@ func (v *View) lookupSymbolDoc(ctx context.Context, snap *snapshot, canonicalSym
 }
 
 func (v *View) lookupCallerExternalDoc(ctx context.Context, snap *snapshot, canonical, normKey string, callerRepo RepoInfo) (*SymbolDoc, error) {
-	if !v.permitted(callerRepo) {
-		return nil, nil
-	}
 	if doc, err := queryRepoSymbolDoc(ctx, snap, queryRepoSymbolDocBySymbol, canonical, callerRepo); err != nil || doc != nil {
 		return doc, err
 	}
@@ -502,6 +521,9 @@ func (v *View) References(ctx context.Context, repo, path, rawSymbol string, lim
 	defer func() { _ = rows.Close() }()
 
 	res := &ReferenceResult{}
+	if limit > 0 {
+		res.References = make([]Reference, 0, min(limit, 64))
+	}
 	for rows.Next() {
 		var repoID int64
 		var ref Reference
@@ -521,7 +543,7 @@ func (v *View) References(ctx context.Context, repo, path, rawSymbol string, lim
 			res.Truncated = true
 			break
 		}
-		ref.Repo = r
+		ref.Repo = r.clone()
 		ref.ExactVersion = ref.Symbol == canonical
 		res.References = append(res.References, ref)
 	}
@@ -551,7 +573,7 @@ func (v *View) localReferences(ctx context.Context, snap *snapshot, repo, path, 
 			continue
 		}
 		refs = append(refs, Reference{
-			Repo: doc.Repo,
+			Repo: doc.Repo.clone(),
 			Path: doc.Path,
 			Range: Range{
 				StartLine: r.Start.Line,
@@ -572,12 +594,10 @@ func (v *View) localReferences(ctx context.Context, snap *snapshot, repo, path, 
 		return cmp.Compare(a.Range.StartCol, b.Range.StartCol)
 	})
 
-	res := &ReferenceResult{}
+	res := &ReferenceResult{References: refs}
 	if limit > 0 && len(refs) > limit {
 		res.References = refs[:limit]
 		res.Truncated = true
-	} else {
-		res.References = refs
 	}
 	return res, nil
 }

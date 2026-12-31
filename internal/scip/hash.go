@@ -31,11 +31,11 @@ func FormatContentHashHex(h uint64) string {
 // ParseContentHashHex parses a 16-character hexadecimal content hash string.
 func ParseContentHashHex(s string) (uint64, error) {
 	if len(s) != 16 {
-		return 0, fmt.Errorf("invalid content hash %q: want 16 hex characters", s)
+		return 0, fmt.Errorf("scip: invalid content hash %q: want 16 hex characters", s)
 	}
 	h, err := strconv.ParseUint(s, 16, 64)
 	if err != nil {
-		return 0, fmt.Errorf("invalid content hash %q: %w", s, err)
+		return 0, fmt.Errorf("scip: invalid content hash %q: %w", s, err)
 	}
 	return h, nil
 }

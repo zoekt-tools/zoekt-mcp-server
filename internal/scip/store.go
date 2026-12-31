@@ -1,6 +1,7 @@
 package scip
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -17,6 +18,11 @@ import (
 	_ "modernc.org/sqlite" // Register pure-Go SQLite driver.
 
 	"github.com/zoekt-tools/zoekt-mcp-server/internal/index"
+)
+
+const (
+	maxOpenConns    = 4
+	connMaxIdleTime = 5 * time.Minute
 )
 
 // Options configures a read-only SCIP Store.
@@ -43,22 +49,25 @@ type snapshot struct {
 	id        string
 	path      string
 	db        *sql.DB
+	logger    *slog.Logger
 	repos     map[string]RepoInfo
 	byID      map[int64]RepoInfo
 	refs      atomic.Int64
-	closed    atomic.Bool
+	isClosed  atomic.Bool
 	closeOnce sync.Once
 	closeErr  error
 }
 
 func (s *snapshot) release() {
-	if s.refs.Add(-1) == 0 && s.closed.Load() {
-		_ = s.closeDB()
+	if s.refs.Add(-1) == 0 && s.isClosed.Load() {
+		if err := s.closeDB(); err != nil {
+			s.logger.Warn("scip close retired snapshot failed", "snapshot_id", s.id, "error", err)
+		}
 	}
 }
 
 func (s *snapshot) retire() error {
-	s.closed.Store(true)
+	s.isClosed.Store(true)
 	if s.refs.Load() == 0 {
 		return s.closeDB()
 	}
@@ -80,8 +89,9 @@ type Store struct {
 	cacheBytes   int
 	logger       *slog.Logger
 
-	active atomic.Pointer[snapshot]
-	closed atomic.Bool
+	swapMu   sync.Mutex
+	active   atomic.Pointer[snapshot]
+	isClosed atomic.Bool
 }
 
 // OpenDir opens a snapshot directory managed via CURRENT.json. If CURRENT.json
@@ -108,7 +118,7 @@ func OpenFile(ctx context.Context, sqlitePath string, opts Options) (*Store, err
 		return nil, errors.New("scip: sqlite path is required")
 	}
 	st := newStore("", opts)
-	snap, err := openSnapshot(ctx, sqlitePath, "", st.cacheBytes)
+	snap, err := openSnapshot(ctx, sqlitePath, "", st.cacheBytes, st.logger)
 	if err != nil {
 		return nil, err
 	}
@@ -125,15 +135,11 @@ func newStore(dir string, opts Options) *Store {
 	if cacheBytes <= 0 {
 		cacheBytes = defaultCacheBytes
 	}
-	logger := opts.Logger
-	if logger == nil {
-		logger = slog.Default()
-	}
 	return &Store{
 		dir:          dir,
 		pollInterval: poll,
 		cacheBytes:   cacheBytes,
-		logger:       logger,
+		logger:       cmp.Or(opts.Logger, slog.Default()),
 	}
 }
 
@@ -177,8 +183,10 @@ func (s *Store) Run(ctx context.Context) {
 // Close retires the active snapshot. Any in-flight query finishes cleanly before
 // its underlying SQLite handle is closed.
 func (s *Store) Close() error {
-	s.closed.Store(true)
+	s.swapMu.Lock()
+	s.isClosed.Store(true)
 	old := s.active.Swap(nil)
+	s.swapMu.Unlock()
 	if old == nil {
 		return nil
 	}
@@ -192,7 +200,7 @@ func (s *Store) acquire() *snapshot {
 			return nil
 		}
 		snap.refs.Add(1)
-		if !snap.closed.Load() {
+		if !snap.isClosed.Load() {
 			return snap
 		}
 		snap.release()
@@ -200,45 +208,65 @@ func (s *Store) acquire() *snapshot {
 }
 
 func (s *Store) reload(ctx context.Context) error {
-	if s.closed.Load() {
+	if s.isClosed.Load() {
 		return nil
 	}
-	manifestPath := filepath.Join(s.dir, "CURRENT.json")
-	manifest, err := readCurrentManifest(manifestPath)
+
+	root, err := os.OpenRoot(s.dir)
+	if err != nil {
+		return fmt.Errorf("scip: open snapshot dir: %w", err)
+	}
+	defer func() {
+		if err := root.Close(); err != nil {
+			s.logger.Warn("scip close snapshot root failed", "dir", s.dir, "error", err)
+		}
+	}()
+
+	manifest, err := readCurrentManifest(root)
 	if err != nil {
 		return err
 	}
 	if manifest.SchemaVersion != SchemaVersion {
 		return fmt.Errorf("scip: unsupported CURRENT.json schema_version %q", manifest.SchemaVersion)
 	}
-	if cur := s.active.Load(); cur != nil && manifest.SnapshotID != "" && cur.id == manifest.SnapshotID {
+	if manifest.SnapshotID == "" {
+		return errors.New("scip: CURRENT.json missing snapshot_id")
+	}
+	if cur := s.active.Load(); cur != nil && cur.id == manifest.SnapshotID {
 		return nil
 	}
 
-	sqlitePath, err := resolveManifestSQLitePath(s.dir, manifest.SQLitePath)
+	sqlitePath, err := resolveManifestSQLitePath(root, s.dir, manifest.SQLitePath)
 	if err != nil {
 		return err
 	}
 
-	next, err := openSnapshot(ctx, sqlitePath, manifest.SnapshotID, s.cacheBytes)
+	next, err := openSnapshot(ctx, sqlitePath, manifest.SnapshotID, s.cacheBytes, s.logger)
 	if err != nil {
 		return err
 	}
 
-	if s.closed.Load() {
-		_ = next.retire()
+	s.swapMu.Lock()
+	if s.isClosed.Load() {
+		s.swapMu.Unlock()
+		if err := next.retire(); err != nil {
+			s.logger.Warn("scip close retired snapshot failed", "snapshot_id", next.id, "error", err)
+		}
 		return nil
 	}
-
 	old := s.active.Swap(next)
+	s.swapMu.Unlock()
+
 	if old != nil {
-		_ = old.retire()
+		if err := old.retire(); err != nil {
+			s.logger.Warn("scip close retired snapshot failed", "snapshot_id", old.id, "error", err)
+		}
 	}
 	s.logger.Info("scip snapshot loaded", "snapshot_id", next.id, "repos", len(next.repos))
 	return nil
 }
 
-func resolveManifestSQLitePath(dir, manifestPath string) (string, error) {
+func resolveManifestSQLitePath(root *os.Root, dir, manifestPath string) (string, error) {
 	if manifestPath == "" {
 		return "", errors.New("scip: CURRENT.json missing sqlite_path")
 	}
@@ -249,10 +277,17 @@ func resolveManifestSQLitePath(dir, manifestPath string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("scip: invalid CURRENT.json sqlite_path: %w", err)
 	}
+	info, err := root.Stat(cleanRel)
+	if err != nil {
+		return "", fmt.Errorf("scip: stat CURRENT.json sqlite_path: %w", err)
+	}
+	if info.IsDir() {
+		return "", fmt.Errorf("scip: CURRENT.json sqlite_path is a directory: %q", cleanRel)
+	}
 	return filepath.Join(dir, filepath.FromSlash(cleanRel)), nil
 }
 
-func openSnapshot(ctx context.Context, sqlitePath, expectedSnapshotID string, cacheBytes int) (*snapshot, error) {
+func openSnapshot(ctx context.Context, sqlitePath, expectedSnapshotID string, cacheBytes int, logger *slog.Logger) (*snapshot, error) {
 	absPath, err := filepath.Abs(sqlitePath)
 	if err != nil {
 		return nil, fmt.Errorf("scip: resolve sqlite path: %w", err)
@@ -261,7 +296,7 @@ func openSnapshot(ctx context.Context, sqlitePath, expectedSnapshotID string, ca
 		return nil, fmt.Errorf("scip: stat sqlite: %w", err)
 	}
 
-	cacheKiB := max(cacheBytes/1024, 1)
+	cacheKiB := max(cacheBytes/1024/maxOpenConns, 1)
 	u := url.URL{
 		Scheme: "file",
 		Path:   filepath.ToSlash(absPath),
@@ -274,13 +309,17 @@ func openSnapshot(ctx context.Context, sqlitePath, expectedSnapshotID string, ca
 	if err != nil {
 		return nil, fmt.Errorf("scip: open sqlite: %w", err)
 	}
-	db.SetMaxOpenConns(4)
-	db.SetMaxIdleConns(4)
+	db.SetMaxOpenConns(maxOpenConns)
+	db.SetMaxIdleConns(maxOpenConns)
+	db.SetConnMaxIdleTime(connMaxIdleTime)
+	db.SetConnMaxLifetime(0)
 
 	ok := false
 	defer func() {
 		if !ok {
-			_ = db.Close()
+			if err := db.Close(); err != nil {
+				logger.Warn("scip close failed snapshot db", "path", absPath, "error", err)
+			}
 		}
 	}()
 
@@ -294,7 +333,9 @@ func openSnapshot(ctx context.Context, sqlitePath, expectedSnapshotID string, ca
 
 	snapID := expectedSnapshotID
 	if snapID == "" {
-		_ = db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = 'snapshot_id'`).Scan(&snapID)
+		if err := db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = 'snapshot_id'`).Scan(&snapID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("scip: read snapshot_id: %w", err)
+		}
 	}
 
 	repos, byID, err := loadRepos(ctx, db)
@@ -304,11 +345,12 @@ func openSnapshot(ctx context.Context, sqlitePath, expectedSnapshotID string, ca
 
 	ok = true
 	return &snapshot{
-		id:    snapID,
-		path:  absPath,
-		db:    db,
-		repos: repos,
-		byID:  byID,
+		id:     snapID,
+		path:   absPath,
+		db:     db,
+		logger: logger,
+		repos:  repos,
+		byID:   byID,
 	}, nil
 }
 

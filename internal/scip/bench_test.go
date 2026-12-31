@@ -130,10 +130,8 @@ func BenchmarkSCIP(b *testing.B) {
 		rep.RepoCount, rep.DocCount, rep.SymbolCount, dbBytes, float64(dbBytes)/(1<<20))
 
 	b.Run("CompactFiles", func(b *testing.B) {
-		outDir := b.TempDir()
-		b.ResetTimer()
-		for i := range b.N {
-			out := filepath.Join(outDir, fmt.Sprintf("out-%d.sqlite", i))
+		out := filepath.Join(b.TempDir(), "out.sqlite")
+		for b.Loop() {
 			r, err := scip.CompactFiles(ctx, out, inputs)
 			if err != nil {
 				b.Fatalf("CompactFiles: %v", err)
@@ -147,8 +145,7 @@ func BenchmarkSCIP(b *testing.B) {
 
 	b.Run("OpenFile", func(b *testing.B) {
 		opts := scip.Options{Logger: slog.New(slog.DiscardHandler)}
-		b.ResetTimer()
-		for range b.N {
+		for b.Loop() {
 			st, err := scip.OpenFile(ctx, sharedDB, opts)
 			if err != nil {
 				b.Fatalf("OpenFile: %v", err)
@@ -174,8 +171,7 @@ func BenchmarkSCIP(b *testing.B) {
 	}
 
 	b.Run("WarmDefinitions", func(b *testing.B) {
-		b.ResetTimer()
-		for range b.N {
+		for b.Loop() {
 			res, err := view.Definitions(ctx, targetRepo, "pkg/file_00.go", sharedSym, 10)
 			if err != nil {
 				b.Fatalf("Definitions: %v", err)
@@ -187,8 +183,7 @@ func BenchmarkSCIP(b *testing.B) {
 	})
 
 	b.Run("WarmReferences", func(b *testing.B) {
-		b.ResetTimer()
-		for range b.N {
+		for b.Loop() {
 			res, err := view.References(ctx, targetRepo, "pkg/file_00.go", sharedSym, 200)
 			if err != nil {
 				b.Fatalf("References: %v", err)

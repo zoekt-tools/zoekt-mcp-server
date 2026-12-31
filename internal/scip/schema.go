@@ -13,6 +13,7 @@ const (
 	SchemaVersion = "1"
 
 	maxDecompressedBytes = 512 << 20
+	maxManifestBytes     = 1 << 20
 	maxDocsPerRepo       = 200_000
 	maxDocBytes          = 4096
 	defaultCacheBytes    = 32 << 20
@@ -71,7 +72,7 @@ CREATE TABLE documents (
     repo_id      INTEGER NOT NULL,
     path         TEXT    NOT NULL,
     language     TEXT    NOT NULL,
-    content_hash INTEGER NOT NULL,
+    content_hash BLOB    NOT NULL,
     doc_proto    BLOB    NOT NULL,
     UNIQUE (repo_id, path)
 );

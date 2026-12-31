@@ -53,16 +53,8 @@ func CanonicalizeSymbol(sym, repoName string) (canonical, normKey, version strin
 	}
 	canonical = scippb.VerboseSymbolFormatter.FormatSymbol(canonSym)
 
-	normSym := &scippb.Symbol{
-		Scheme: parsed.Scheme,
-		Package: &scippb.Package{
-			Manager: pkg.Manager,
-			Name:    pkgName,
-			Version: "*",
-		},
-		Descriptors: parsed.Descriptors,
-	}
-	normKey = scippb.VerboseSymbolFormatter.FormatSymbol(normSym)
+	canonSym.Package.Version = "*"
+	normKey = scippb.VerboseSymbolFormatter.FormatSymbol(canonSym)
 	return canonical, normKey, version, false
 }
 
@@ -86,20 +78,20 @@ func TruncateUTF8(s string, maxBytes int) string {
 // backslash-containing, or parent-traversal relative paths.
 func ValidateRelativePath(p string) (string, error) {
 	if p == "" {
-		return "", errors.New("empty document path")
+		return "", errors.New("scip: empty document path")
 	}
 	if !utf8.ValidString(p) {
-		return "", fmt.Errorf("invalid UTF-8 document path %q", p)
+		return "", fmt.Errorf("scip: invalid utf-8 document path %q", p)
 	}
 	if strings.ContainsRune(p, 0) {
-		return "", fmt.Errorf("document path contains NUL byte %q", p)
+		return "", fmt.Errorf("scip: document path contains nul byte %q", p)
 	}
 	if strings.HasPrefix(p, "/") || strings.ContainsRune(p, '\\') {
-		return "", fmt.Errorf("non-relative document path %q", p)
+		return "", fmt.Errorf("scip: non-relative document path %q", p)
 	}
 	for seg := range strings.SplitSeq(p, "/") {
 		if seg == "" || seg == "." || seg == ".." {
-			return "", fmt.Errorf("invalid path segment in %q", p)
+			return "", fmt.Errorf("scip: invalid path segment in %q", p)
 		}
 	}
 	return p, nil
