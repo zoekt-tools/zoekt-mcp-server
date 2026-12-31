@@ -52,5 +52,4 @@ The script stores repositories and index files in `~/.cache/zoekt-mcp-server`. S
 ## Documentation
 
 - [Server reference](docs/reference.md) covers tools, configuration, authentication, HTTP responses, and audit logs.
-- [Git history configuration](docs/reference.md#git-history) shows how to enable tools for refs, revision comparisons, commit search, and reads at earlier revisions.
 - [Contributing](.github/CONTRIBUTING.md) covers development and tests.
