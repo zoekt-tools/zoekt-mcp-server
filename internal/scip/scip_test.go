@@ -1464,9 +1464,9 @@ func TestSymbolRelationshipsImplementationsAndReferences(t *testing.T) {
 	}
 
 	// References of MemStore#Get:
-	// - Direct: mem/mem.go:12 and mem/mem.go:15 (ViaRelationship=false)
-	// - Related forward (Store#Get): store/store.go:10 (ViaRelationship=true); mem/mem.go:15 deduped!
-	// - Related reverse (GrandStore#Get has IsReference -> MemStore): grand/grand.go:9 (ViaRelationship=true)
+	// - Direct: mem/mem.go:12 and mem/mem.go:15
+	// - Related forward (Store#Get): store/store.go:10; mem/mem.go:15 deduped!
+	// - Related reverse (GrandStore#Get has IsReference -> MemStore): grand/grand.go:9
 	memRefs, err := view.References(ctx, "github.com/org/mem", "mem/mem.go", symMemImpl, 20)
 	if err != nil {
 		t.Fatalf("References(MemStore): %v", err)
@@ -1474,19 +1474,17 @@ func TestSymbolRelationshipsImplementationsAndReferences(t *testing.T) {
 	if memRefs.Truncated || len(memRefs.References) != 4 {
 		t.Fatalf("References(MemStore) = %+v, want 4 refs", memRefs)
 	}
-	var directCount, relCount int
+	gotMemPaths := make([]string, 0, len(memRefs.References))
 	for _, r := range memRefs.References {
 		if r.Repo.Name == "github.com/org/secret" {
 			t.Fatalf("secret repo leaked in References(MemStore)")
 		}
-		if r.ViaRelationship {
-			relCount++
-		} else {
-			directCount++
-		}
+		gotMemPaths = append(gotMemPaths, r.Path)
 	}
-	if directCount != 2 || relCount != 2 {
-		t.Fatalf("References(MemStore) direct=%d rel=%d, want 2 and 2", directCount, relCount)
+	for _, wantPath := range []string{"mem/mem.go", "store/store.go", "grand/grand.go"} {
+		if !strings.Contains(strings.Join(gotMemPaths, ","), wantPath) {
+			t.Fatalf("References(MemStore) paths = %v, missing %s", gotMemPaths, wantPath)
+		}
 	}
 
 	// References of Store#Get:
@@ -1513,7 +1511,7 @@ func TestSymbolRelationshipsImplementationsAndReferences(t *testing.T) {
 	if err != nil {
 		t.Fatalf("References(SQLStore): %v", err)
 	}
-	if len(sqlRefs.References) != 1 || sqlRefs.References[0].Repo.Name != "github.com/org/sql" || sqlRefs.References[0].ViaRelationship {
+	if len(sqlRefs.References) != 1 || sqlRefs.References[0].Repo.Name != "github.com/org/sql" {
 		t.Fatalf("References(SQLStore) = %+v, want only direct sql ref", sqlRefs.References)
 	}
 
@@ -1548,7 +1546,7 @@ func TestSymbolRelationshipsImplementationsAndReferences(t *testing.T) {
 	if err != nil {
 		t.Fatalf("References(PubA, all): %v", err)
 	}
-	if len(pubARefsAll.References) != 1 || !pubARefsAll.References[0].ViaRelationship {
+	if len(pubARefsAll.References) != 1 || pubARefsAll.References[0].Path != "store/store.go" {
 		t.Fatalf("References(PubA, all) = %+v, want 1 related ref", pubARefsAll)
 	}
 }

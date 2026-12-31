@@ -249,8 +249,5 @@ func formatReferenceLine(symbol string, r scipstore.Reference, sf snippetFile, l
 	if !r.ExactVersion && r.Version != "" {
 		line += " [" + r.Version + "]"
 	}
-	if r.ViaRelationship {
-		line += " [via relationship]"
-	}
 	return line
 }

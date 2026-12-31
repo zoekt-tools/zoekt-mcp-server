@@ -76,14 +76,13 @@ type DefinitionResult struct {
 // Reference is a single non-definition symbol reference in a permitted
 // repository.
 type Reference struct {
-	Repo            RepoInfo
-	Path            string
-	Range           Range
-	Roles           int32
-	Symbol          string
-	Version         string
-	ExactVersion    bool
-	ViaRelationship bool
+	Repo         RepoInfo
+	Path         string
+	Range        Range
+	Roles        int32
+	Symbol       string
+	Version      string
+	ExactVersion bool
 }
 
 const maxRelatedNormKeys = 64
@@ -812,7 +811,6 @@ func (v *View) appendRelatedReferences(ctx context.Context, snap *snapshot, star
 			seen[lk] = struct{}{}
 			ref.Repo = r.clone()
 			ref.ExactVersion = false
-			ref.ViaRelationship = true
 			res.References = append(res.References, ref)
 		}
 		if err := rows.Err(); err != nil {
