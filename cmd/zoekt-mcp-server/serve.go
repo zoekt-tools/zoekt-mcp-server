@@ -68,6 +68,11 @@ func serve(args []string, stderr io.Writer) int {
 		logger.Error("failed to start", "error", err)
 		return 1
 	}
+	defer func() {
+		if err := srv.Close(); err != nil {
+			logger.Warn("failed to close server", "error", err)
+		}
+	}()
 
 	logger.Info("starting", "version", cli.Version(), "zoekt", cfg.Zoekt.Address)
 	if err := srv.Run(ctx); err != nil {

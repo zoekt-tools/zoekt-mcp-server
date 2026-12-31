@@ -1,0 +1,41 @@
+{
+  "annotations": {
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true
+  },
+  "description": "Find references to a symbol across accessible repositories at the indexed HEAD using SCIP code intelligence.\nFalls back to approximate Zoekt literal search when no SCIP index is available for the repository.",
+  "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "limit": {
+        "description": "Maximum references to return. Default 10; server caps at Limits.References (200).",
+        "type": "integer"
+      },
+      "path": {
+        "description": "File path in the repository containing the symbol definition or usage.",
+        "type": "string"
+      },
+      "repo": {
+        "description": "Repository name containing the symbol, such as github.com/org/name.",
+        "type": "string"
+      },
+      "revision": {
+        "description": "HEAD, the default branch, or the indexed commit. Omit for HEAD.",
+        "type": "string"
+      },
+      "symbol": {
+        "description": "Exact symbol name to find references for, such as NewRefresher.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "repo",
+      "path",
+      "symbol"
+    ],
+    "type": "object"
+  },
+  "name": "find_references",
+  "title": "Find references"
+}

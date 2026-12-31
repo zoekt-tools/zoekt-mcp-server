@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -20,15 +21,18 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	scippb "github.com/scip-code/scip/bindings/go/scip"
 	"github.com/sourcegraph/zoekt"
 	"github.com/sourcegraph/zoekt/query"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/zoekt-tools/zoekt-mcp-server/internal/authtest"
 	"github.com/zoekt-tools/zoekt-mcp-server/internal/config"
 	"github.com/zoekt-tools/zoekt-mcp-server/internal/fakezoekt"
 	"github.com/zoekt-tools/zoekt-mcp-server/internal/githubtest"
+	"github.com/zoekt-tools/zoekt-mcp-server/internal/scip"
 	"github.com/zoekt-tools/zoekt-mcp-server/internal/server"
 	"github.com/zoekt-tools/zoekt-mcp-server/tools"
 )
@@ -101,6 +105,7 @@ func newServer(t *testing.T, yaml string) fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = f.srv.Close() })
 	return f
 }
 
@@ -826,5 +831,222 @@ plugins:
 	}
 	if lines := denied.audit.lines(t); len(lines) != 1 || lines[0]["tool"] != "semantic_search" || lines[0]["outcome"] != "denied" {
 		t.Errorf("denied audit = %v", lines)
+	}
+}
+
+func textContent(t *testing.T, res *mcp.CallToolResult) string {
+	t.Helper()
+	if len(res.Content) == 0 {
+		t.Fatal("tool result has no content")
+	}
+	tc, ok := res.Content[0].(*mcp.TextContent)
+	if !ok {
+		t.Fatalf("tool result content[0] has type %T, want *mcp.TextContent", res.Content[0])
+	}
+	return tc.Text
+}
+
+func TestSCIPDirReadinessAndHotReload(t *testing.T) {
+	t.Parallel()
+	const (
+		commit   = "1234567890abcdef1234567890abcdef12345678"
+		symServe = "scip-go gomod github.com/example/backend v1.0.0 backend/Serve()."
+	)
+	content := "package backend\n\nfunc Serve() {}\n\nfunc main() { Serve() }\n"
+
+	tmp := t.TempDir()
+	scipDir := filepath.Join(tmp, "scip")
+	if err := os.MkdirAll(scipDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	listen := freeAddr(t)
+	yaml := fmt.Sprintf(`
+version: 1
+zoekt: {address: "127.0.0.1:6070"}
+scip:
+  source:
+    dir:
+      path: %q
+      pollInterval: 20ms
+listen:
+  http: {address: %q}
+authentication: {none: {}}
+`, scipDir, listen)
+
+	f := newServer(t, yaml)
+	f.zoekt.OnList = func(query.Q) (*zoekt.RepoList, error) {
+		return &zoekt.RepoList{Repos: []*zoekt.RepoListEntry{{Repository: zoekt.Repository{
+			Name:     repo,
+			Branches: []zoekt.RepositoryBranch{{Name: "HEAD", Version: commit}},
+		}}}}, nil
+	}
+	f.zoekt.OnSearch = func(_ query.Q, opts *zoekt.SearchOptions) (*zoekt.SearchResult, error) {
+		if opts != nil && opts.Whole {
+			return &zoekt.SearchResult{
+				FileCount: 1,
+				Files: []zoekt.FileMatch{{
+					Repository: repo,
+					FileName:   "server.go",
+					Version:    commit,
+					Content:    []byte(content),
+				}},
+			}, nil
+		}
+		return &zoekt.SearchResult{
+			FileCount:  1,
+			MatchCount: 1,
+			Files: []zoekt.FileMatch{{
+				Repository: repo,
+				FileName:   "server.go",
+				LineMatches: []zoekt.LineMatch{{
+					LineNumber: 3,
+					Line:       []byte("func Serve() {}\n"),
+				}},
+			}},
+		}, nil
+	}
+
+	ctx, stop := context.WithCancel(t.Context())
+	ran := make(chan error, 1)
+	go func() { ran <- f.srv.Run(ctx) }()
+	t.Cleanup(func() {
+		stop()
+		select {
+		case err := <-ran:
+			if err != nil {
+				t.Errorf("Run = %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Error("Run did not return")
+		}
+	})
+
+	base := "http://" + listen
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/readyz", http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("/readyz did not return 200 with empty SCIP dir")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v0"}, nil).
+		Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: base + "/mcp"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+
+	listed, err := cs.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var toolNames []string
+	for _, tl := range listed.Tools {
+		toolNames = append(toolNames, tl.Name)
+	}
+	if !slices.Contains(toolNames, "go_to_definition") || !slices.Contains(toolNames, "find_references") {
+		t.Fatalf("tools = %v, want go_to_definition and find_references", toolNames)
+	}
+
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      string(tools.GoToDefinition),
+		Arguments: map[string]any{"repo": repo, "path": "server.go", "symbol": "Serve"},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("fallback go_to_definition: %v, %v", res, err)
+	}
+	if text := textContent(t, res); !strings.Contains(text, "Note: approximate result from Zoekt ctags") {
+		t.Errorf("before snapshot = %q, want ctags fallback note", text)
+	}
+
+	stagingDir := filepath.Join(tmp, "staging")
+	srcMetaDir := filepath.Join(stagingDir, "src", "example", "backend")
+	rawRepoDir := filepath.Join(stagingDir, "raw", "example", "backend")
+	if err := os.MkdirAll(srcMetaDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(rawRepoDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	metaBytes, err := json.Marshal(scip.SourceMetadata{
+		Repo:          repo,
+		Commit:        commit,
+		DefaultBranch: "main",
+		Languages:     []string{"Go"},
+		FetchedAt:     time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcMetaDir, "source.json"), metaBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	defOcc := &scippb.Occurrence{Symbol: symServe, SymbolRoles: int32(scippb.SymbolRole_Definition)}
+	defOcc.SetSourceRange(scippb.Range{
+		Start: scippb.Position{Line: 2, Character: 5},
+		End:   scippb.Position{Line: 2, Character: 10},
+	})
+	refOcc := &scippb.Occurrence{Symbol: symServe, SymbolRoles: int32(scippb.SymbolRole_ReadAccess)}
+	refOcc.SetSourceRange(scippb.Range{
+		Start: scippb.Position{Line: 4, Character: 14},
+		End:   scippb.Position{Line: 4, Character: 19},
+	})
+	rawSCIP, err := proto.Marshal(&scippb.Index{
+		Documents: []*scippb.Document{{
+			RelativePath: "server.go",
+			Language:     "Go",
+			Occurrences:  []*scippb.Occurrence{defOcc, refOcc},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rawRepoDir, commit+"-1.scip"), rawSCIP, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scip.CompactStagingDir(t.Context(), stagingDir, scipDir); err != nil {
+		t.Fatalf("CompactStagingDir: %v", err)
+	}
+
+	var defText string
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{
+			Name:      string(tools.GoToDefinition),
+			Arguments: map[string]any{"repo": repo, "path": "server.go", "symbol": "Serve"},
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("hot-loaded go_to_definition: %v, %v", res, err)
+		}
+		defText = textContent(t, res)
+		if strings.Contains(defText, repo+" server.go:3:6") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("go_to_definition did not switch to hot-loaded SCIP snapshot; last:\n%s", defText)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	res, err = cs.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      string(tools.FindReferences),
+		Arguments: map[string]any{"repo": repo, "path": "server.go", "symbol": "Serve"},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("hot-loaded find_references: %v, %v", res, err)
+	}
+	if text := textContent(t, res); !strings.Contains(text, "1 reference for Serve.") || !strings.Contains(text, "5: func main() { Serve() }") {
+		t.Errorf("find_references = %q", text)
 	}
 }

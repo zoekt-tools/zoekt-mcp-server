@@ -24,7 +24,14 @@ func TestSchemas(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = dir.Close() })
-	h := newHarness(t, &fakezoekt.Server{}, nil)
+	scipStore, err := tools.OpenSCIPDir(t.Context(), t.TempDir(), tools.SCIPOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = scipStore.Close() })
+	h := newHarness(t, &fakezoekt.Server{}, func(host *tools.Host) {
+		host.SCIP = scipStore
+	})
 	res, err := h.session.ListTools(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)

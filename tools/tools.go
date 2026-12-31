@@ -1,7 +1,8 @@
 // Package tools serves code search over a Zoekt index as MCP tools.
 //
 // Register adds keyword_search, read_file, list_files and list_repos to any
-// *mcp.Server. The host keeps the transport and
+// *mcp.Server, and adds go_to_definition and find_references when Host.SCIP
+// is configured. The host keeps the transport and
 // authentication, and answers three questions for every call: who is calling
 // (Host.Identify), which repositories that caller may read (Host.Policy), and
 // where the call's audit record goes (Host.Audit).
@@ -35,10 +36,12 @@ type Tool string
 
 // Tool identifiers appear in MCP requests, audit records, and configuration.
 const (
-	KeywordSearch Tool = "keyword_search"
-	ReadFile      Tool = "read_file"
-	ListFiles     Tool = "list_files"
-	ListRepos     Tool = "list_repos"
+	KeywordSearch  Tool = "keyword_search"
+	ReadFile       Tool = "read_file"
+	ListFiles      Tool = "list_files"
+	ListRepos      Tool = "list_repos"
+	GoToDefinition Tool = "go_to_definition"
+	FindReferences Tool = "find_references"
 )
 
 // Tools returns every tool Register adds, in registration order.
@@ -182,6 +185,11 @@ type Host struct {
 	// Plugins are additional read-only tools extending the host's scoped search
 	// cycle via PreSearch and optional Annotate extension points.
 	Plugins []PluginTool
+
+	// SCIP is an optional live-reloading read-only SCIP store. When non-nil,
+	// Register adds go_to_definition and find_references, and list_repos
+	// appends SCIP status to each repository line.
+	SCIP *SCIP
 }
 
 // Register adds every tool to s. zoekt is a connection to zoekt-webserver's
@@ -201,6 +209,9 @@ func Register(s *mcp.Server, zoekt grpc.ClientConnInterface, h Host) error {
 	if h.Audit == nil {
 		missing = append(missing, errors.New("tools: Host.Audit is required"))
 	}
+	if h.SCIP != nil && h.SCIP.s == nil {
+		missing = append(missing, errors.New("tools: Host.SCIP is uninitialized"))
+	}
 	limits, err := h.Limits.resolve()
 	if err != nil {
 		missing = append(missing, err)
@@ -217,7 +228,13 @@ func Register(s *mcp.Server, zoekt grpc.ClientConnInterface, h Host) error {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	e := &env{host: h, logger: logger, limits: limits, index: index.New(zoekt)}
+	if h.SCIP != nil {
+		e.scip = h.SCIP.s
+	}
 	for _, t := range catalog {
+		if t.needsSCIP && e.scip == nil {
+			continue
+		}
 		def := *t.def
 		s.AddTool(&def, e.handler(t))
 	}

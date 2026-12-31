@@ -34,6 +34,10 @@ func (c *Config) validate() error {
 		add("zoekt.address: must be host:port")
 	}
 
+	if c.SCIP != nil {
+		errs = append(errs, validateSCIP(c.SCIP)...)
+	}
+
 	l := c.Listen
 	switch {
 	case l.Stdio != nil && l.HTTP != nil:
@@ -142,6 +146,36 @@ func (c *Config) validate() error {
 	}
 
 	return errors.Join(errs...)
+}
+
+func validateSCIP(sc *SCIP) []error {
+	var errs []error
+	add := func(msg string) {
+		errs = append(errs, errors.New(msg))
+	}
+	switch countSet(sc.Source.Dir != nil, sc.Source.File != nil) {
+	case 0:
+		add("scip.source: one of dir or file is required, as in dir: {path: /mnt/index/scip}")
+	case 2:
+		add("scip.source: only one of dir or file may be set")
+	}
+	if d := sc.Source.Dir; d != nil {
+		if d.Path == "" {
+			add("scip.source.dir.path: required")
+		}
+		if d.PollInterval <= 0 {
+			add("scip.source.dir.pollInterval: must be a positive duration")
+		}
+	}
+	if f := sc.Source.File; f != nil {
+		if f.Path == "" {
+			add("scip.source.file.path: required")
+		}
+	}
+	if sc.CacheBytes < 0 {
+		add("scip.cacheBytes: must not be negative")
+	}
+	return errs
 }
 
 var (
