@@ -13,7 +13,7 @@ import (
 	"unicode"
 )
 
-// Repository references one authorized immutable bare repository.
+// Repository identifies an immutable bare snapshot that the caller can read.
 type Repository struct {
 	store  *Store
 	record repoRecord

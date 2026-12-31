@@ -9,11 +9,11 @@
     "additionalProperties": false,
     "properties": {
       "containsCommit": {
-        "description": "Only refs whose history contains this commit.",
+        "description": "Return only refs whose history contains this commit.",
         "type": "string"
       },
       "count": {
-        "description": "Maximum refs to return. Default 50, maximum 100.",
+        "description": "Limit the result to this many refs. The default is 50 and the maximum is 100.",
         "type": "integer"
       },
       "headsOnly": {
@@ -21,11 +21,11 @@
         "type": "boolean"
       },
       "repo": {
-        "description": "Repository name as listed by list_repos.",
+        "description": "Use a repository name from list_repos.",
         "type": "string"
       },
       "revisions": {
-        "description": "Branches, tags, or ref globs to match.",
+        "description": "Match branch names, tag names, or ref globs.",
         "items": {
           "type": "string"
         },

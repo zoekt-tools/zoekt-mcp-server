@@ -102,7 +102,7 @@ type catalog struct {
 	checked time.Time
 }
 
-// Store retains the last verified catalog while polling for a new one.
+// Store keeps the last valid catalog while it checks for updates.
 type Store struct {
 	root        *os.Root
 	git         string
@@ -208,14 +208,14 @@ func (s *Store) reload() error {
 	return nil
 }
 
-// View pins one catalog and applies the caller's repository scope.
+// View uses one catalog and one repository scope for the call.
 type View struct {
 	store   *Store
 	catalog *catalog
 	scope   index.Scope
 }
 
-// View pins the latest usable catalog to the supplied scope.
+// View selects the latest usable catalog for the supplied scope.
 func (s *Store) View(scope index.Scope) *View {
 	c := s.active.Load()
 	if c != nil && time.Since(c.checked) > maxStale {
@@ -245,8 +245,8 @@ func (v *View) Open(ctx context.Context, name string) (*Repository, error) {
 	return &Repository{store: v.store, record: r, dir: filepath.Join(v.store.root.Name(), r.location())}, nil
 }
 
-// A mounted filesystem operation can remain blocked after the caller's
-// deadline. Keep those operations on a bounded number of workers.
+// An operation on the mount can block past the caller's deadline.
+// Limit the number of workers that these operations can occupy.
 func (s *Store) inspectLayout(ctx context.Context, r repoRecord) error {
 	select {
 	case s.layoutSlots <- struct{}{}:

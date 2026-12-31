@@ -27,8 +27,8 @@ var catalog = []tool{
 	defineSCIP(GoToDefinition, "Go to definition", goToDefinitionDescription, goToDefinition),
 	defineSCIP(FindReferences, "Find references", findReferencesDescription, findReferences),
 	defineHistory(ListRefs, "List Git refs", "List branches and tags in a repository.", listRefs),
-	defineHistory(CompareRevisions, "Compare Git revisions", "Show file diffs between two revisions, with pagination.", compareRevisions),
-	defineHistory(CommitSearch, "Search Git commits", "Search commit messages, authors, changed paths, and dates in named repositories.", commitSearch),
+	defineHistory(CompareRevisions, "Compare Git revisions", "Show file diffs between two revisions. Use after to request the next page.", compareRevisions),
+	defineHistory(CommitSearch, "Search Git commits", "Search commits in the repositories you name. Filter by message, author, changed path, or date.", commitSearch),
 }
 
 type tool struct {

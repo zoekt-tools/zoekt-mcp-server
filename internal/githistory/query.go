@@ -23,7 +23,7 @@ type Ref struct {
 	Peeled string
 }
 
-// RefQuery filters branch and tag names and optionally their ancestry.
+// RefQuery filters branches and tags by name and, when supplied, commit ancestry.
 type RefQuery struct {
 	HeadsOnly bool
 	TagsOnly  bool
@@ -36,7 +36,7 @@ func matchRef(pattern, name string) (bool, error) {
 	if pattern == "" || len(pattern) > 1024 || strings.ContainsFunc(pattern, unicode.IsControl) {
 		return false, ErrRevision
 	}
-	// Sourcegraph ref globs can use a leading * before a fully qualified ref.
+	// Sourcegraph accepts a leading * before the full ref name in a glob.
 	if trimmed, ok := strings.CutPrefix(pattern, "*refs/"); ok {
 		pattern = "refs/" + trimmed
 	}
@@ -48,7 +48,7 @@ func matchRef(pattern, name string) (bool, error) {
 			name = short
 		}
 	}
-	// Match across slash-separated ref components.
+	// Replace slashes so path.Match can match a glob across ref components.
 	ok, err := path.Match(strings.ReplaceAll(pattern, "/", "\x01"), strings.ReplaceAll(name, "/", "\x01"))
 	if err != nil {
 		return false, ErrRevision
@@ -56,7 +56,7 @@ func matchRef(pattern, name string) (bool, error) {
 	return ok, nil
 }
 
-// Refs returns matching refs in name order and reports whether any were omitted.
+// Refs returns matching refs in name order. It reports if a limit stops the scan or omits results.
 func (r *Repository) Refs(ctx context.Context, q RefQuery) ([]Ref, bool, error) {
 	for _, pattern := range q.Revisions {
 		if _, err := matchRef(pattern, "refs/heads/main"); err != nil {
@@ -190,7 +190,7 @@ func (r *Repository) revisionSet(ctx context.Context, revisions []string) ([]str
 	return slices.Compact(slices.Sorted(slices.Values(commits))), nil
 }
 
-// Commits returns matches and reports when the scan was cut short.
+// Commits returns matching commits. It reports when a limit ends the scan.
 func (r *Repository) Commits(ctx context.Context, q CommitQuery) ([]Commit, bool, error) {
 	for _, file := range q.Files {
 		if !validPath(file) {
@@ -269,7 +269,7 @@ type Comparison struct {
 	Limited bool
 }
 
-// Compare resolves both revisions and enumerates changed paths.
+// Compare resolves both revisions and lists the changed paths.
 func (r *Repository) Compare(ctx context.Context, base, head, after string) (*Comparison, error) {
 	baseOID, err := r.Resolve(ctx, base)
 	if err != nil {
@@ -314,7 +314,7 @@ func (c *Comparison) cursorPrefix() string {
 	return fmt.Sprintf("v1:%d:%s:%s:%s:", c.repo.record.GitHubRepoID, c.repo.record.SnapshotID, c.Base, c.Head)
 }
 
-// Cursor returns the continuation for the next changed path at offset.
+// Cursor returns a token for the changed path at the given offset.
 func (c *Comparison) Cursor(offset int) string {
 	if offset <= c.Offset || offset >= len(c.Changes) {
 		return ""

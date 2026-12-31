@@ -1,12 +1,11 @@
-// Package tools serves code search over a Zoekt index as MCP tools.
+// Package tools provides MCP tools for Zoekt and Git history.
 //
-// Register adds keyword_search, read_file, list_files and list_repos to any
-// *mcp.Server, and adds go_to_definition and find_references when Host.SCIP
-// is configured. Host.GitHistory enables list_refs, compare_revisions, and
-// commit_search. The host keeps the transport and authentication, and answers
-// three questions for every call: who is calling
-// (Host.Identify), which repositories that caller may read (Host.Policy), and
-// where the call's audit record goes (Host.Audit).
+// Register adds keyword_search, read_file, list_files, and list_repos to an MCP server.
+// Set Host.SCIP to add go_to_definition and find_references.
+// Set Host.GitHistory to add list_refs, compare_revisions, and commit_search.
+// The host supplies the transport and authentication.
+// Host.Identify provides the caller. Host.Policy grants access to repositories.
+// Host.Audit receives the audit record for each call.
 //
 // Every query a tool sends to Zoekt is restricted to the Scope of the Access
 // that Host.Policy returned for that call. The restriction is a typed node at
@@ -199,9 +198,9 @@ type Host struct {
 	GitHistory *GitHistory
 }
 
-// Register adds every tool to s. zoekt is a connection to zoekt-webserver's
-// gRPC API, which it serves on its HTTP port. Replies can pass gRPC's default
-// 4 MiB receive limit, so dial it with a higher one.
+// Register adds the core tools and the tools enabled by h to s.
+// Connect zoekt to the zoekt-webserver gRPC API on its HTTP port.
+// Set a receive limit above 4 MiB because replies can exceed that size.
 func Register(s *mcp.Server, zoekt grpc.ClientConnInterface, h Host) error {
 	var missing []error
 	if zoekt == nil {

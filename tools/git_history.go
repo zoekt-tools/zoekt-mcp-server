@@ -36,12 +36,12 @@ func (h *GitHistory) Run(ctx context.Context) { h.store.Run(ctx) }
 func (h *GitHistory) Close() error { return h.store.Close() }
 
 type listRefsIn struct {
-	Repo           string   `json:"repo" jsonschema:"Repository name as listed by list_repos."`
+	Repo           string   `json:"repo" jsonschema:"Use a repository name from list_repos."`
 	TagsOnly       bool     `json:"tagsOnly,omitempty" jsonschema:"Return only tags."`
 	HeadsOnly      bool     `json:"headsOnly,omitempty" jsonschema:"Return only branches."`
-	ContainsCommit string   `json:"containsCommit,omitempty" jsonschema:"Only refs whose history contains this commit."`
-	Revisions      []string `json:"revisions,omitempty" jsonschema:"Branches, tags, or ref globs to match."`
-	Count          int      `json:"count,omitempty" jsonschema:"Maximum refs to return. Default 50, maximum 100."`
+	ContainsCommit string   `json:"containsCommit,omitempty" jsonschema:"Return only refs whose history contains this commit."`
+	Revisions      []string `json:"revisions,omitempty" jsonschema:"Match branch names, tag names, or ref globs."`
+	Count          int      `json:"count,omitempty" jsonschema:"Limit the result to this many refs. The default is 50 and the maximum is 100."`
 }
 
 func listRefs(ctx context.Context, c call, in listRefsIn) (reply, error) {
@@ -85,11 +85,11 @@ func listRefs(ctx context.Context, c call, in listRefsIn) (reply, error) {
 }
 
 type compareRevisionsIn struct {
-	Repo  string `json:"repo" jsonschema:"Repository name as listed by list_repos."`
-	Base  string `json:"base" jsonschema:"Base branch, tag, or commit hash."`
-	Head  string `json:"head" jsonschema:"Head branch, tag, or commit hash."`
-	First int    `json:"first,omitempty" jsonschema:"Maximum file diffs to return. Default 50, maximum 100."`
-	After string `json:"after,omitempty" jsonschema:"Cursor returned by the previous page."`
+	Repo  string `json:"repo" jsonschema:"Use a repository name from list_repos."`
+	Base  string `json:"base" jsonschema:"Set the base revision to a branch, tag, or commit hash."`
+	Head  string `json:"head" jsonschema:"Set the head revision to a branch, tag, or commit hash."`
+	First int    `json:"first,omitempty" jsonschema:"Limit the result to this many file diffs. The default is 50 and the maximum is 100."`
+	After string `json:"after,omitempty" jsonschema:"Use the cursor from the previous page."`
 }
 
 func compareRevisions(ctx context.Context, c call, in compareRevisionsIn) (reply, error) {
@@ -164,14 +164,14 @@ func sanitizePatch(p []byte) string {
 }
 
 type commitSearchIn struct {
-	Repos        []string `json:"repos" jsonschema:"Repository names as listed by list_repos."`
-	MessageTerms []string `json:"messageTerms,omitempty" jsonschema:"Literal terms that must all appear in the commit message."`
-	Authors      []string `json:"authors,omitempty" jsonschema:"Match any supplied name or email substring."`
-	Files        []string `json:"files,omitempty" jsonschema:"Literal repository-relative changed paths."`
-	After        string   `json:"after,omitempty" jsonschema:"Commit date after YYYY-MM-DD or an RFC3339 timestamp."`
-	Before       string   `json:"before,omitempty" jsonschema:"Commit date before YYYY-MM-DD or an RFC3339 timestamp."`
-	Revisions    []string `json:"revisions,omitempty" jsonschema:"Branches, tags, commit hashes, or ref globs. Defaults to HEAD."`
-	Count        int      `json:"count,omitempty" jsonschema:"Maximum commits to return. Default 50, maximum 100."`
+	Repos        []string `json:"repos" jsonschema:"Use repository names from list_repos."`
+	MessageTerms []string `json:"messageTerms,omitempty" jsonschema:"Match commits whose messages contain every term as literal text."`
+	Authors      []string `json:"authors,omitempty" jsonschema:"Match any of these substrings in the author's name or email address."`
+	Files        []string `json:"files,omitempty" jsonschema:"Filter commits by changed paths. Use literal paths relative to the repository root."`
+	After        string   `json:"after,omitempty" jsonschema:"Include commits dated after this value. Use YYYY-MM-DD or an RFC3339 timestamp."`
+	Before       string   `json:"before,omitempty" jsonschema:"Include commits dated before this value. Use YYYY-MM-DD or an RFC3339 timestamp."`
+	Revisions    []string `json:"revisions,omitempty" jsonschema:"Use branch names, tag names, commit hashes, or ref globs. The default is HEAD."`
+	Count        int      `json:"count,omitempty" jsonschema:"Limit the result to this many commits. The default is 50 and the maximum is 100."`
 }
 
 func commitSearch(ctx context.Context, c call, in commitSearchIn) (reply, error) {

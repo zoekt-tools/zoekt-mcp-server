@@ -9,15 +9,15 @@ import (
 	"github.com/zoekt-tools/zoekt-mcp-server/internal/index"
 )
 
-const readFileDescription = `Read a file from a repository. Each line starts with its number from 1, as in "12: func main() {".
-A long file comes in parts: the result says which lines it shows and the startLine of the next part.`
+const readFileDescription = `Read a file from a repository. Each line starts with its number, as in "12: func main() {". Line numbers start at 1.
+When more lines remain, the result shows the line range and the next startLine.`
 
 type readFileIn struct {
 	Repo      string `json:"repo" jsonschema:"Repository name exactly as list_repos or keyword_search shows it, such as github.com/org/name."`
 	Path      string `json:"path" jsonschema:"File path in the repository, such as cmd/server/main.go."`
 	StartLine int    `json:"startLine,omitempty" jsonschema:"First line to show, from 1. Omit to start at the top."`
 	EndLine   int    `json:"endLine,omitempty" jsonschema:"Last line to show. Omit to show as many as the server allows."`
-	Revision  string `json:"revision,omitempty" jsonschema:"Branch, tag, or commit hash when Git history is configured. Omit for indexed HEAD."`
+	Revision  string `json:"revision,omitempty" jsonschema:"Use a branch, tag, or commit hash when Git history is available. Omit this field to read the indexed HEAD."`
 }
 
 func readFile(ctx context.Context, c call, in readFileIn) (reply, error) {
