@@ -1189,7 +1189,7 @@ func TestSCIPRelationshipsGoToDefinitionAndFindReferences(t *testing.T) {
 		}
 	})
 
-	t.Run("find_references expands related interface callers without extra marker", func(t *testing.T) {
+	t.Run("find_references expands related interface callers", func(t *testing.T) {
 		got := h.call(t, tools.FindReferences, map[string]any{
 			"repo":   implRepo,
 			"path":   "impl/store.go",
@@ -1202,9 +1202,6 @@ func TestSCIPRelationshipsGoToDefinitionAndFindReferences(t *testing.T) {
 			if !strings.Contains(got, want) {
 				t.Errorf("find_references = %q, missing %q", got, want)
 			}
-		}
-		if strings.Contains(got, "[via relationship]") {
-			t.Errorf("find_references = %q, unexpected [via relationship] marker", got)
 		}
 	})
 
