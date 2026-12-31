@@ -46,16 +46,21 @@ type RepoInfo struct {
 }
 
 type snapshot struct {
-	id        string
-	path      string
-	db        *sql.DB
-	logger    *slog.Logger
-	repos     map[string]RepoInfo
-	byID      map[int64]RepoInfo
-	refs      atomic.Int64
-	isClosed  atomic.Bool
-	closeOnce sync.Once
-	closeErr  error
+	id               string
+	path             string
+	db               *sql.DB
+	logger           *slog.Logger
+	repos            map[string]RepoInfo
+	byID             map[int64]RepoInfo
+	hasRelationships bool
+	refs             atomic.Int64
+	isClosed         atomic.Bool
+	closeOnce        sync.Once
+	closeErr         error
+}
+
+func isSupportedSchemaVersion(v string) bool {
+	return v == "1" || v == SchemaVersion
 }
 
 func (s *snapshot) release() {
@@ -226,7 +231,7 @@ func (s *Store) reload(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if manifest.SchemaVersion != SchemaVersion {
+	if !isSupportedSchemaVersion(manifest.SchemaVersion) {
 		return fmt.Errorf("scip: unsupported CURRENT.json schema_version %q", manifest.SchemaVersion)
 	}
 	if manifest.SnapshotID == "" {
@@ -327,7 +332,7 @@ func openSnapshot(ctx context.Context, sqlitePath, expectedSnapshotID string, ca
 	if err := db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = 'schema_version'`).Scan(&schemaVer); err != nil {
 		return nil, fmt.Errorf("scip: read schema_version: %w", err)
 	}
-	if schemaVer != SchemaVersion {
+	if !isSupportedSchemaVersion(schemaVer) {
 		return nil, fmt.Errorf("scip: unsupported schema_version %q (want %q)", schemaVer, SchemaVersion)
 	}
 
@@ -345,12 +350,13 @@ func openSnapshot(ctx context.Context, sqlitePath, expectedSnapshotID string, ca
 
 	ok = true
 	return &snapshot{
-		id:     snapID,
-		path:   absPath,
-		db:     db,
-		logger: logger,
-		repos:  repos,
-		byID:   byID,
+		id:               snapID,
+		path:             absPath,
+		db:               db,
+		logger:           logger,
+		repos:            repos,
+		byID:             byID,
+		hasRelationships: schemaVer == SchemaVersion,
 	}, nil
 }
 

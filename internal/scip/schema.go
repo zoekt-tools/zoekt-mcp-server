@@ -10,7 +10,7 @@ import (
 const (
 	// SchemaVersion is the SQLite schema version written to meta['schema_version']
 	// and CURRENT.json.
-	SchemaVersion = "1"
+	SchemaVersion = "2"
 
 	maxDecompressedBytes = 512 << 20
 	maxManifestBytes     = 1 << 20
@@ -20,6 +20,17 @@ const (
 	defaultPollInterval  = time.Minute
 	retainSnapshots      = 5
 	retainSnapshotAge    = 24 * time.Hour
+)
+
+// RelationshipFlags is a bitmask encoding SCIP Relationship booleans.
+type RelationshipFlags uint8
+
+// RelationshipFlags bit values corresponding to scip.Relationship fields.
+const (
+	RelReference      RelationshipFlags = 1 << 0
+	RelImplementation RelationshipFlags = 1 << 1
+	RelTypeDefinition RelationshipFlags = 1 << 2
+	RelDefinition     RelationshipFlags = 1 << 3
 )
 
 var (
@@ -119,4 +130,13 @@ CREATE TABLE references_index (
     roles      INTEGER NOT NULL,
     PRIMARY KEY (sym_id, repo_id, doc_id, start_line, start_col)
 ) WITHOUT ROWID;
+
+CREATE TABLE symbol_relationships (
+    src_sym_id INTEGER NOT NULL,
+    dst_sym_id INTEGER NOT NULL,
+    repo_id    INTEGER NOT NULL,
+    flags      INTEGER NOT NULL,
+    PRIMARY KEY (src_sym_id, dst_sym_id, repo_id)
+) WITHOUT ROWID;
+CREATE INDEX idx_symbol_relationships_dst ON symbol_relationships(dst_sym_id, flags);
 `
