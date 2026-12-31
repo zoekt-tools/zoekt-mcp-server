@@ -25,6 +25,7 @@ const maxDefSnippetLines = 20
 type defGroup struct {
 	rawSymbol          string
 	defs               []scipstore.Definition
+	impls              []scipstore.Definition
 	hasVersionFallback bool
 	externalDoc        *scipstore.SymbolDoc
 }
@@ -55,58 +56,108 @@ func goToDefinition(ctx context.Context, c call, in goToDefinitionIn) (reply, er
 
 	groups := make([]defGroup, 0, len(matched))
 	var totalDefs int
+	var totalImpls int
 	var truncated bool
+	var implsTruncated bool
 	for _, rawSym := range matched {
+		defsDone := totalDefs >= c.limits.Definitions && truncated
+		implsDone := totalImpls >= c.limits.Definitions && implsTruncated
+		if defsDone && implsDone {
+			break
+		}
+
+		var group defGroup
+		group.rawSymbol = rawSym
+
 		remaining := c.limits.Definitions - totalDefs
 		if remaining <= 0 {
-			if truncated {
-				break
+			if !truncated {
+				res, err := c.scip.Definitions(ctx, in.Repo, path, rawSym, 1)
+				if err != nil {
+					if isSCIPFallbackErr(err) {
+						return goToDefinitionFallback(ctx, c, in)
+					}
+					return reply{}, err
+				}
+				if len(res.Definitions) > 0 || res.Truncated {
+					truncated = true
+				}
 			}
-			res, err := c.scip.Definitions(ctx, in.Repo, path, rawSym, 1)
+		} else {
+			res, err := c.scip.Definitions(ctx, in.Repo, path, rawSym, remaining+1)
 			if err != nil {
 				if isSCIPFallbackErr(err) {
 					return goToDefinitionFallback(ctx, c, in)
 				}
 				return reply{}, err
 			}
-			if len(res.Definitions) > 0 {
+			defs := res.Definitions
+			if len(defs) > remaining {
+				defs = defs[:remaining]
 				truncated = true
-				break
+			} else if res.Truncated {
+				truncated = true
 			}
-			continue
+			totalDefs += len(defs)
+			group.defs = defs
+			group.hasVersionFallback = res.VersionFallback
+			group.externalDoc = res.ExternalDoc
 		}
-		res, err := c.scip.Definitions(ctx, in.Repo, path, rawSym, remaining+1)
-		if err != nil {
-			if isSCIPFallbackErr(err) {
-				return goToDefinitionFallback(ctx, c, in)
+
+		remainingImpls := c.limits.Definitions - totalImpls
+		if remainingImpls <= 0 {
+			if !implsTruncated {
+				ires, err := c.scip.Implementations(ctx, in.Repo, rawSym, 1)
+				if err != nil {
+					if isSCIPFallbackErr(err) {
+						return goToDefinitionFallback(ctx, c, in)
+					}
+					return reply{}, err
+				}
+				if len(ires.Definitions) > 0 || ires.Truncated {
+					implsTruncated = true
+				}
 			}
-			return reply{}, err
+		} else {
+			ires, err := c.scip.Implementations(ctx, in.Repo, rawSym, remainingImpls+1)
+			if err != nil {
+				if isSCIPFallbackErr(err) {
+					return goToDefinitionFallback(ctx, c, in)
+				}
+				return reply{}, err
+			}
+			impls := ires.Definitions
+			if len(impls) > remainingImpls {
+				impls = impls[:remainingImpls]
+				implsTruncated = true
+			} else if ires.Truncated {
+				implsTruncated = true
+			}
+			totalImpls += len(impls)
+			group.impls = impls
 		}
-		defs := res.Definitions
-		if len(defs) > remaining {
-			defs = defs[:remaining]
-			truncated = true
-		}
-		totalDefs += len(defs)
-		groups = append(groups, defGroup{
-			rawSymbol:          rawSym,
-			defs:               defs,
-			hasVersionFallback: res.VersionFallback,
-			externalDoc:        res.ExternalDoc,
-		})
+
+		groups = append(groups, group)
 	}
 
-	if totalDefs == 0 {
+	if totalDefs == 0 && totalImpls == 0 {
 		return renderNoDefinition(in.Symbol, groups, c.limits), nil
 	}
 
-	targets := make([]snippetTarget, 0, totalDefs)
+	targets := make([]snippetTarget, 0, totalDefs+totalImpls)
 	for _, g := range groups {
 		for _, d := range g.defs {
 			targets = append(targets, snippetTarget{
 				repo:       d.Repo.Name,
 				path:       d.Path,
 				scipCommit: d.Repo.CommitSHA,
+			})
+		}
+		for _, impl := range g.impls {
+			targets = append(targets, snippetTarget{
+				repo:       impl.Repo.Name,
+				path:       impl.Path,
+				scipCommit: impl.Repo.CommitSHA,
 			})
 		}
 	}
@@ -120,6 +171,7 @@ func goToDefinition(ctx context.Context, c call, in goToDefinitionIn) (reply, er
 		groups:             groups,
 		snippets:           snippets,
 		isTruncated:        truncated,
+		isImplsTruncated:   implsTruncated,
 		hasOmittedSnippets: omittedSnippets,
 		limits:             c.limits,
 	}), nil
@@ -193,6 +245,7 @@ type defRenderInput struct {
 	groups             []defGroup
 	snippets           map[fileKey]snippetFile
 	isTruncated        bool
+	isImplsTruncated   bool
 	hasOmittedSnippets bool
 	limits             Limits
 }
@@ -201,10 +254,15 @@ func renderDefinitions(in defRenderInput) reply {
 	body := newBudget(in.limits)
 	var shownRepos []string
 	var shownDefs int
+	var shownImpls int
 	multiGroup := len(in.groups) > 1
 	var anyFallback bool
+	var hasImpls bool
 
 	for _, g := range in.groups {
+		if len(g.impls) > 0 {
+			hasImpls = true
+		}
 		if len(g.defs) == 0 {
 			continue
 		}
@@ -240,13 +298,53 @@ func renderDefinitions(in defRenderInput) reply {
 		}
 	}
 
+	if hasImpls && !body.full && body.add("Implementations:") {
+		for _, g := range in.groups {
+			if len(g.impls) == 0 {
+				continue
+			}
+			if multiGroup {
+				if !body.add("Symbol: " + cutLine(g.rawSymbol, in.limits.LineBytes)) {
+					break
+				}
+			}
+			for _, impl := range g.impls {
+				block := formatDefinitionBlock(defBlockInput{
+					symbol:  in.symbol,
+					def:     impl,
+					snippet: in.snippets[fileKey{repo: impl.Repo.Name, path: impl.Path}],
+					limits:  in.limits,
+				})
+				if !body.add(block...) {
+					break
+				}
+				body.add("")
+				shownImpls++
+				shownRepos = append(shownRepos, impl.Repo.Name)
+			}
+			if body.full {
+				break
+			}
+		}
+	}
+
 	header := fmt.Sprintf("%s for %s.", plural(shownDefs, "definition", "definitions"), echo(in.symbol))
+	if shownDefs == 0 && shownImpls > 0 {
+		header = fmt.Sprintf(
+			"No definition found in accessible indexed repositories for %s; %s found.",
+			echo(in.symbol),
+			plural(shownImpls, "implementation", "implementations"),
+		)
+	}
 	var footer []string
 	if anyFallback {
 		footer = append(footer, "Note: exact package version was not indexed; resolved via version fallback.")
 	}
 	if in.isTruncated {
 		footer = append(footer, fmt.Sprintf("Showing at most %d definitions; more exist.", in.limits.Definitions))
+	}
+	if in.isImplsTruncated {
+		footer = append(footer, fmt.Sprintf("Showing at most %d implementations; more exist.", in.limits.Definitions))
 	}
 	if in.hasOmittedSnippets {
 		footer = append(footer, fmt.Sprintf("Source snippets were omitted after %d unique files.", in.limits.SnippetFiles))
@@ -257,9 +355,9 @@ func renderDefinitions(in defRenderInput) reply {
 	return reply{
 		text: join(header, body.b.String(), strings.Join(footer, "\n")),
 		facts: Facts{
-			Results:   shownDefs,
+			Results:   shownDefs + shownImpls,
 			Repos:     auditRepos(shownRepos),
-			Truncated: in.isTruncated || body.full,
+			Truncated: in.isTruncated || in.isImplsTruncated || body.full,
 		},
 	}
 }
