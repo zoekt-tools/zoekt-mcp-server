@@ -119,23 +119,6 @@ func TestOnlyGrantsEmptyAndSkipsEmptyNames(t *testing.T) {
 			t.Errorf("ContainsAt mismatch on scope with skipped empty name")
 		}
 	})
-
-	t.Run("preserves duplicate names with union semantics", func(t *testing.T) {
-		t.Parallel()
-		sc := index.OnlyGrants(
-			index.RepoGrant{Name: allowed, CreatedAt: t0, RepoID: 10},
-			index.RepoGrant{Name: allowed, CreatedAt: t0.Add(time.Hour), RepoID: 20},
-		)
-		if !sc.ContainsAt(allowed, t0, 10) {
-			t.Error("first grant rejected when duplicate name present")
-		}
-		if !sc.ContainsAt(allowed, t0.Add(time.Hour), 20) {
-			t.Error("second grant rejected when duplicate name present")
-		}
-		if sc.ContainsAt(allowed, t0.Add(time.Hour), 99) {
-			t.Error("mismatched repo id accepted across duplicate grants")
-		}
-	})
 }
 
 func TestScopeSubset(t *testing.T) {

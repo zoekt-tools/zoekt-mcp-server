@@ -60,24 +60,15 @@ func Only(names ...string) Scope {
 
 // OnlyGrants permits the supplied repositories along with their optional
 // creation-time and repository-ID bounds. Grants with an empty Name are
-// skipped. Multiple grants for the same Name are all preserved with union
-// semantics.
+// skipped.
 func OnlyGrants(grants ...RepoGrant) Scope {
 	if len(grants) == 0 {
 		return Scope{}
 	}
 	names := make(map[string]bool, len(grants))
 	byName := make(map[string]RepoGrant, len(grants))
-	var overflow []repoSet
 	for _, g := range grants {
 		if g.Name == "" {
-			continue
-		}
-		if _, exists := byName[g.Name]; exists {
-			overflow = append(overflow, repoSet{
-				names:  map[string]bool{g.Name: true},
-				grants: map[string]RepoGrant{g.Name: g},
-			})
 			continue
 		}
 		names[g.Name] = true
@@ -86,32 +77,19 @@ func OnlyGrants(grants ...RepoGrant) Scope {
 	if len(names) == 0 {
 		return Scope{}
 	}
-	if len(overflow) == 0 {
-		return Scope{sets: []repoSet{{names: names, grants: byName}}}
-	}
-	sets := make([]repoSet, 0, len(overflow)+1)
-	sets = append(sets, repoSet{names: names, grants: byName})
-	sets = append(sets, overflow...)
-	return Scope{sets: sets}
+	return Scope{sets: []repoSet{{names: names, grants: byName}}}
 }
 
 // Union combines scopes while sharing their immutable repository sets.
 func Union(scopes ...Scope) Scope {
-	total := 0
+	var u Scope
 	for _, s := range scopes {
 		if s.all {
 			return All()
 		}
-		total += len(s.sets)
+		u.sets = append(u.sets, s.sets...)
 	}
-	if total == 0 {
-		return Scope{}
-	}
-	sets := make([]repoSet, 0, total)
-	for _, s := range scopes {
-		sets = append(sets, s.sets...)
-	}
-	return Scope{sets: sets}
+	return u
 }
 
 // Subset returns a Scope permitting only the named repositories already
@@ -125,19 +103,11 @@ func (s Scope) Subset(names ...string) Scope {
 	}
 	var out []repoSet
 	for _, set := range s.sets {
-		var matched map[string]bool
+		matched := make(map[string]bool)
 		for _, n := range names {
-			if !set.names[n] {
-				continue
+			if set.names[n] {
+				matched[n] = true
 			}
-			if matched == nil {
-				hint := 0
-				if len(s.sets) == 1 {
-					hint = min(len(names), len(set.names))
-				}
-				matched = make(map[string]bool, hint)
-			}
-			matched[n] = true
 		}
 		if len(matched) > 0 {
 			out = append(out, repoSet{names: matched, grants: set.grants})
