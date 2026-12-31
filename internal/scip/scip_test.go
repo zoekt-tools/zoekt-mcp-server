@@ -3,7 +3,6 @@ package scip_test
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -1628,93 +1627,4 @@ func TestRelDefinitionFallback(t *testing.T) {
 	if len(defsLibOnly.Definitions) != 0 {
 		t.Fatalf("Definitions(Alias, libOnly) leaked %+v", defsLibOnly.Definitions)
 	}
-}
-
-func TestSchemaV1BackwardCompatibility(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	tmp := t.TempDir()
-
-	const sym = "scip-go gomod github.com/org/v1 v1.0.0 pkg/Fn()."
-	scipPath := writeSCIPFile(t, tmp, "v1.scip", &scippb.Index{
-		Documents: []*scippb.Document{{
-			RelativePath: "pkg/fn.go",
-			Language:     "Go",
-			Occurrences: []*scippb.Occurrence{
-				{Range: []int32{1, 5, 7}, Symbol: sym, SymbolRoles: int32(scippb.SymbolRole_Definition)},
-				{Range: []int32{4, 2, 4}, Symbol: sym, SymbolRoles: int32(scippb.SymbolRole_ReadAccess)},
-			},
-		}},
-	}, false)
-
-	snapDir := filepath.Join(tmp, "out")
-	dbPath := filepath.Join(snapDir, "snapshots", "snap-v1", "scip.sqlite")
-	if _, err := scip.CompactFiles(ctx, dbPath, []scip.RepoInput{{
-		Name:      "github.com/org/v1",
-		SCIPPaths: []string{scipPath},
-	}}); err != nil {
-		t.Fatalf("CompactFiles: %v", err)
-	}
-
-	// Simulate an older v1 snapshot built before symbol_relationships existed.
-	db, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatalf("sql.Open: %v", err)
-	}
-	if _, err := db.ExecContext(ctx, `DROP TABLE symbol_relationships;`); err != nil {
-		_ = db.Close()
-		t.Fatalf("drop symbol_relationships: %v", err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatalf("db.Close: %v", err)
-	}
-
-	manifestRaw, err := json.Marshal(scip.CurrentManifest{
-		SchemaVersion: "1",
-		SnapshotID:    "snap-v1",
-		SQLitePath:    "snapshots/snap-v1/scip.sqlite",
-		StartedAt:     time.Now().UTC(),
-		RepoCount:     1,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(snapDir, "CURRENT.json"), manifestRaw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	checkStore := func(t *testing.T, st *scip.Store) {
-		t.Helper()
-		view := st.View(index.All())
-		defs, err := view.Definitions(ctx, "github.com/org/v1", "pkg/fn.go", sym, 5)
-		if err != nil || len(defs.Definitions) != 1 {
-			t.Fatalf("v1 Definitions = (%+v, %v)", defs, err)
-		}
-		refs, err := view.References(ctx, "github.com/org/v1", "pkg/fn.go", sym, 5)
-		if err != nil || len(refs.References) != 1 {
-			t.Fatalf("v1 References = (%+v, %v)", refs, err)
-		}
-		impls, err := view.Implementations(ctx, "github.com/org/v1", sym, 5)
-		if err != nil || len(impls.Definitions) != 0 {
-			t.Fatalf("v1 Implementations = (%+v, %v), want empty", impls, err)
-		}
-	}
-
-	t.Run("OpenFile", func(t *testing.T) {
-		st, err := scip.OpenFile(ctx, dbPath, scip.Options{Logger: slog.New(slog.DiscardHandler)})
-		if err != nil {
-			t.Fatalf("OpenFile v1: %v", err)
-		}
-		defer func() { _ = st.Close() }()
-		checkStore(t, st)
-	})
-
-	t.Run("OpenDir", func(t *testing.T) {
-		st, err := scip.OpenDir(ctx, snapDir, scip.Options{Logger: slog.New(slog.DiscardHandler)})
-		if err != nil {
-			t.Fatalf("OpenDir v1: %v", err)
-		}
-		defer func() { _ = st.Close() }()
-		checkStore(t, st)
-	})
 }

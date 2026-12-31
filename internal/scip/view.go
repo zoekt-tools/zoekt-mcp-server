@@ -224,7 +224,7 @@ func (v *View) Definitions(ctx context.Context, repo, path, rawSymbol string, li
 		}
 	}
 
-	if len(res.Definitions) == 0 && snap.hasRelationships && normKey != "" {
+	if len(res.Definitions) == 0 && normKey != "" {
 		relDefs, truncated, err := v.queryRelatedDefinitions(ctx, snap, queryForwardRelNormKeys, normKey, RelDefinition, limit)
 		if err != nil {
 			return nil, err
@@ -251,7 +251,7 @@ func (v *View) Definitions(ctx context.Context, repo, path, rawSymbol string, li
 
 // Implementations resolves definitions of symbols that declare an
 // is_implementation relationship targeting rawSymbol across permitted
-// repositories. Local symbols and v1 snapshots return an empty result.
+// repositories. Local symbols return an empty result.
 func (v *View) Implementations(ctx context.Context, repo, rawSymbol string, limit int) (*DefinitionResult, error) {
 	snap := v.store.acquire()
 	if snap == nil {
@@ -262,7 +262,7 @@ func (v *View) Implementations(ctx context.Context, repo, rawSymbol string, limi
 	if r, ok := snap.repos[repo]; ok && !v.permitted(r) {
 		return nil, ErrOutOfScope
 	}
-	if !snap.hasRelationships || scippb.IsLocalSymbol(rawSymbol) {
+	if scippb.IsLocalSymbol(rawSymbol) {
 		return &DefinitionResult{}, nil
 	}
 
@@ -754,7 +754,7 @@ func (v *View) References(ctx context.Context, repo, path, rawSymbol string, lim
 		return nil, fmt.Errorf("scip: iterate references: %w", err)
 	}
 
-	if !res.Truncated && snap.hasRelationships && normKey != "" {
+	if !res.Truncated && normKey != "" {
 		if err := v.appendRelatedReferences(ctx, snap, normKey, canonical, limit, seen, res); err != nil {
 			return nil, err
 		}

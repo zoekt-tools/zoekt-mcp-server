@@ -46,17 +46,16 @@ type RepoInfo struct {
 }
 
 type snapshot struct {
-	id               string
-	path             string
-	db               *sql.DB
-	logger           *slog.Logger
-	repos            map[string]RepoInfo
-	byID             map[int64]RepoInfo
-	hasRelationships bool
-	refs             atomic.Int64
-	isClosed         atomic.Bool
-	closeOnce        sync.Once
-	closeErr         error
+	id        string
+	path      string
+	db        *sql.DB
+	logger    *slog.Logger
+	repos     map[string]RepoInfo
+	byID      map[int64]RepoInfo
+	refs      atomic.Int64
+	isClosed  atomic.Bool
+	closeOnce sync.Once
+	closeErr  error
 }
 
 func (s *snapshot) release() {
@@ -332,11 +331,6 @@ func openSnapshot(ctx context.Context, sqlitePath, expectedSnapshotID string, ca
 		return nil, fmt.Errorf("scip: unsupported schema_version %q (want %q)", schemaVer, SchemaVersion)
 	}
 
-	hasRelationships, err := hasTable(ctx, db, "symbol_relationships")
-	if err != nil {
-		return nil, err
-	}
-
 	snapID := expectedSnapshotID
 	if snapID == "" {
 		if err := db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = 'snapshot_id'`).Scan(&snapID); err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -351,29 +345,13 @@ func openSnapshot(ctx context.Context, sqlitePath, expectedSnapshotID string, ca
 
 	ok = true
 	return &snapshot{
-		id:               snapID,
-		path:             absPath,
-		db:               db,
-		logger:           logger,
-		repos:            repos,
-		byID:             byID,
-		hasRelationships: hasRelationships,
+		id:     snapID,
+		path:   absPath,
+		db:     db,
+		logger: logger,
+		repos:  repos,
+		byID:   byID,
 	}, nil
-}
-
-func hasTable(ctx context.Context, db *sql.DB, name string) (bool, error) {
-	var found int
-	err := db.QueryRowContext(ctx,
-		`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`,
-		name,
-	).Scan(&found)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("scip: check table %s: %w", name, err)
-	}
-	return true, nil
 }
 
 func loadRepos(ctx context.Context, db *sql.DB) (map[string]RepoInfo, map[int64]RepoInfo, error) {
