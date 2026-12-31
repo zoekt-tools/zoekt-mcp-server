@@ -501,7 +501,45 @@ func (rc *repoCompactor) indexSymbolDoc(ctx context.Context, stmt *sql.Stmt, si 
 	if _, err := stmt.ExecContext(ctx, symID, rc.repoID, si.GetDisplayName(), int32(si.GetKind()), sig, docText); err != nil {
 		return fmt.Errorf("insert symbol_doc: %w", err)
 	}
+	for _, rel := range si.GetRelationships() {
+		flags := relationshipFlags(rel)
+		if flags == 0 {
+			continue
+		}
+		dstRaw := rel.GetSymbol()
+		if dstRaw == "" || scippb.IsLocalSymbol(dstRaw) {
+			continue
+		}
+		dstCanon, dstNorm, dstVer, dstLocal := CanonicalizeSymbol(dstRaw, rc.repoName)
+		if dstLocal {
+			continue
+		}
+		dstSymID, err := rc.getOrInsertSym(ctx, dstCanon, dstNorm, dstVer)
+		if err != nil {
+			return err
+		}
+		if _, err := rc.stmts.upsertRel.ExecContext(ctx, symID, dstSymID, rc.repoID, uint8(flags)); err != nil {
+			return fmt.Errorf("insert symbol_relationship: %w", err)
+		}
+	}
 	return nil
+}
+
+func relationshipFlags(rel *scippb.Relationship) RelationshipFlags {
+	var f RelationshipFlags
+	if rel.GetIsReference() {
+		f |= RelReference
+	}
+	if rel.GetIsImplementation() {
+		f |= RelImplementation
+	}
+	if rel.GetIsTypeDefinition() {
+		f |= RelTypeDefinition
+	}
+	if rel.GetIsDefinition() {
+		f |= RelDefinition
+	}
+	return f
 }
 
 func (rc *repoCompactor) mergeDocumentProto(ctx context.Context, docID int64, incoming *scippb.Document) error {
@@ -532,6 +570,7 @@ type repoStmts struct {
 	insertExtSymDoc *sql.Stmt
 	insertDef       *sql.Stmt
 	insertRef       *sql.Stmt
+	upsertRel       *sql.Stmt
 }
 
 func prepareRepoStmts(ctx context.Context, tx *sql.Tx) (*repoStmts, error) {
@@ -559,6 +598,10 @@ func prepareRepoStmts(ctx context.Context, tx *sql.Tx) (*repoStmts, error) {
 	s.insertExtSymDoc = prep(`INSERT OR IGNORE INTO symbol_docs(sym_id, repo_id, display_name, kind, signature, documentation) VALUES(?, ?, ?, ?, ?, ?)`)
 	s.insertDef = prep(`INSERT OR IGNORE INTO definitions(sym_id, repo_id, doc_id, start_line, start_col, end_line, end_col, roles, enclosing_start, enclosing_end) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	s.insertRef = prep(`INSERT OR IGNORE INTO references_index(sym_id, repo_id, doc_id, start_line, start_col, end_col, roles) VALUES(?, ?, ?, ?, ?, ?, ?)`)
+	s.upsertRel = prep(`INSERT INTO symbol_relationships(src_sym_id, dst_sym_id, repo_id, flags)
+		VALUES(?, ?, ?, ?)
+		ON CONFLICT(src_sym_id, dst_sym_id, repo_id) DO UPDATE SET
+			flags = symbol_relationships.flags | excluded.flags`)
 	if err != nil {
 		s.close()
 		return nil, fmt.Errorf("prepare statements: %w", err)
@@ -570,7 +613,7 @@ func (s *repoStmts) close() {
 	for _, st := range []*sql.Stmt{
 		s.insertDoc, s.selectDocProto, s.updateDocProto,
 		s.insertSym, s.upsertSymDoc, s.insertExtSymDoc,
-		s.insertDef, s.insertRef,
+		s.insertDef, s.insertRef, s.upsertRel,
 	} {
 		if st != nil {
 			_ = st.Close()

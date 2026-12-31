@@ -1027,3 +1027,204 @@ func TestSCIPMultiSymbolTruncation(t *testing.T) {
 		}
 	})
 }
+
+func TestSCIPRelationshipsGoToDefinitionAndFindReferences(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+
+	const (
+		apiRepo    = "github.com/org/api"
+		implRepo   = "github.com/org/impl"
+		appRepo    = "github.com/org/app"
+		apiCommit  = "1111111111111111111111111111111111111111"
+		implCommit = "2222222222222222222222222222222222222222"
+		appCommit  = "3333333333333333333333333333333333333333"
+		symStore   = "scip-go gomod github.com/org/api v1.0.0 api/Store#Get()."
+		symMem     = "scip-go gomod github.com/org/impl v1.0.0 impl/MemStore#Get()."
+		symDisk    = "scip-go gomod github.com/org/impl v1.0.0 impl/DiskStore#Get()."
+	)
+
+	apiContent := strings.Join([]string{
+		"package api",
+		"",
+		"type Store interface {",
+		"\tGet(k string) string",
+		"}",
+		"",
+	}, "\n")
+
+	implContent := strings.Join([]string{
+		"package impl",
+		"",
+		"type MemStore struct{}",
+		"func (m *MemStore) Get(k string) string {",
+		"\treturn k",
+		"}",
+		"",
+		"type DiskStore struct{}",
+		"func (d *DiskStore) Get(k string) string {",
+		"\treturn k",
+		"}",
+		"",
+	}, "\n")
+
+	appContent := strings.Join([]string{
+		"package app",
+		"",
+		"func run(s api.Store, m *impl.MemStore) {",
+		"\t_ = s.Get(\"x\")",
+		"\t_ = m.Get(\"y\")",
+		"}",
+		"",
+	}, "\n")
+
+	apiIdx := &scippb.Index{
+		Documents: []*scippb.Document{{
+			RelativePath: "api/store.go",
+			Language:     "Go",
+			Symbols: []*scippb.SymbolInformation{{
+				Symbol:                 symStore,
+				DisplayName:            "Get",
+				SignatureDocumentation: &scippb.Signature{Text: "Get(k string) string"},
+			}},
+			Occurrences: []*scippb.Occurrence{
+				makeOcc(3, 1, 4, symStore, scippb.SymbolRole_Definition),
+			},
+		}},
+	}
+
+	implIdx := &scippb.Index{
+		Documents: []*scippb.Document{{
+			RelativePath: "impl/store.go",
+			Language:     "Go",
+			Symbols: []*scippb.SymbolInformation{
+				{
+					Symbol:                 symMem,
+					DisplayName:            "Get",
+					SignatureDocumentation: &scippb.Signature{Text: "func (m *MemStore) Get(k string) string"},
+					Relationships: []*scippb.Relationship{{
+						Symbol:           symStore,
+						IsImplementation: true,
+						IsReference:      true,
+					}},
+				},
+				{
+					Symbol:                 symDisk,
+					DisplayName:            "Get",
+					SignatureDocumentation: &scippb.Signature{Text: "func (d *DiskStore) Get(k string) string"},
+					Relationships: []*scippb.Relationship{{
+						Symbol:           symStore,
+						IsImplementation: true,
+					}},
+				},
+			},
+			Occurrences: []*scippb.Occurrence{
+				makeOccWithEnclosing(3, 19, 22, 3, 5, symMem, scippb.SymbolRole_Definition),
+				makeOccWithEnclosing(8, 20, 23, 8, 10, symDisk, scippb.SymbolRole_Definition),
+			},
+		}},
+	}
+
+	appIdx := &scippb.Index{
+		Documents: []*scippb.Document{{
+			RelativePath: "app/main.go",
+			Language:     "Go",
+			Occurrences: []*scippb.Occurrence{
+				makeOcc(3, 7, 10, symStore, scippb.SymbolRole_ReadAccess),
+				makeOcc(4, 7, 10, symMem, scippb.SymbolRole_ReadAccess),
+			},
+		}},
+	}
+
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	scipStore := buildTestSCIP(t, []scip.RepoInput{
+		{Name: apiRepo, CommitSHA: apiCommit, IndexedAt: now, SCIPPaths: []string{writeSCIPIndexFile(t, tmp, "api.scip", apiIdx)}},
+		{Name: implRepo, CommitSHA: implCommit, IndexedAt: now, SCIPPaths: []string{writeSCIPIndexFile(t, tmp, "impl.scip", implIdx)}},
+		{Name: appRepo, CommitSHA: appCommit, IndexedAt: now, SCIPPaths: []string{writeSCIPIndexFile(t, tmp, "app.scip", appIdx)}},
+	})
+
+	zoektSrv := makeZoektCorpus(
+		[]fakeFile{
+			{repo: apiRepo, path: "api/store.go", version: apiCommit, content: apiContent},
+			{repo: implRepo, path: "impl/store.go", version: implCommit, content: implContent},
+			{repo: appRepo, path: "app/main.go", version: appCommit, content: appContent},
+		},
+		[]*zoekt.RepoListEntry{
+			{Repository: zoekt.Repository{Name: apiRepo, Branches: []zoekt.RepositoryBranch{{Name: "HEAD", Version: apiCommit}}}},
+			{Repository: zoekt.Repository{Name: implRepo, Branches: []zoekt.RepositoryBranch{{Name: "HEAD", Version: implCommit}}}},
+			{Repository: zoekt.Repository{Name: appRepo, Branches: []zoekt.RepositoryBranch{{Name: "HEAD", Version: appCommit}}}},
+		},
+		nil,
+	)
+
+	h := newHarness(t, zoektSrv, func(host *tools.Host) {
+		host.SCIP = scipStore
+	})
+
+	t.Run("go_to_definition renders implementations section with snippets", func(t *testing.T) {
+		got := h.call(t, tools.GoToDefinition, map[string]any{
+			"repo":   apiRepo,
+			"path":   "api/store.go",
+			"symbol": "Get",
+		}, false)
+		for _, want := range []string{
+			"1 definition for Get.",
+			apiRepo + " api/store.go:4:2",
+			"Implementations:",
+			implRepo + " impl/store.go:4:20",
+			"func (m *MemStore) Get(k string) string",
+			implRepo + " impl/store.go:9:21",
+			"func (d *DiskStore) Get(k string) string",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("go_to_definition = %q, missing %q", got, want)
+			}
+		}
+		facts := h.last(t, 0).Facts
+		if facts.Results != 3 || facts.Truncated {
+			t.Errorf("Facts = %+v, want Results=3 Truncated=false", facts)
+		}
+		if !slices.Equal(facts.Repos, []string{apiRepo, implRepo}) {
+			t.Errorf("Facts.Repos = %v, want [%s %s]", facts.Repos, apiRepo, implRepo)
+		}
+	})
+
+	t.Run("find_references expands related interface callers", func(t *testing.T) {
+		got := h.call(t, tools.FindReferences, map[string]any{
+			"repo":   implRepo,
+			"path":   "impl/store.go",
+			"symbol": "Get",
+		}, false)
+		for _, want := range []string{
+			"m.Get(\"y\")",
+			"s.Get(\"x\")",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("find_references = %q, missing %q", got, want)
+			}
+		}
+	})
+
+	t.Run("go_to_definition truncates implementations at Definitions limit", func(t *testing.T) {
+		hLim := newHarness(t, zoektSrv, func(host *tools.Host) {
+			host.SCIP = scipStore
+			host.Limits = tools.Limits{Definitions: 1}
+		})
+		got := hLim.call(t, tools.GoToDefinition, map[string]any{
+			"repo":   apiRepo,
+			"path":   "api/store.go",
+			"symbol": "Get",
+		}, false)
+		for _, want := range []string{
+			"Implementations:",
+			"Showing at most 1 implementations; more exist.",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("truncated go_to_definition = %q, missing %q", got, want)
+			}
+		}
+		if !hLim.last(t, 0).Facts.Truncated {
+			t.Error("expected Facts.Truncated=true when implementations are truncated")
+		}
+	})
+}

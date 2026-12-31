@@ -1262,3 +1262,367 @@ func waitForSnapshot(t *testing.T, store *scip.Store, wantID string) {
 	}
 	t.Fatalf("timed out waiting for snapshot %q (current=%q)", wantID, store.SnapshotID())
 }
+
+func TestSymbolRelationshipsImplementationsAndReferences(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	tmp := t.TempDir()
+
+	const (
+		symIfaceV2   = "scip-go gomod github.com/org/api v2.0.0 store/Store#Get()."
+		symIfaceV1   = "scip-go gomod github.com/org/api v1.0.0 store/Store#Get()."
+		symMemImpl   = "scip-go gomod github.com/org/mem v1.0.0 mem/MemStore#Get()."
+		symSQLImpl   = "scip-go gomod github.com/org/sql v1.0.0 sql/SQLStore#Get()."
+		symGrand     = "scip-go gomod github.com/org/grand v1.0.0 grand/GrandStore#Get()."
+		symVaultImpl = "scip-go gomod github.com/org/secret v1.0.0 vault/VaultStore#Get()."
+		symPubA      = "scip-go gomod github.com/org/api v2.0.0 store/PubA()."
+		symPubB      = "scip-go gomod github.com/org/api v2.0.0 store/PubB()."
+	)
+
+	apiIdx := &scippb.Index{
+		Documents: []*scippb.Document{{
+			RelativePath: "store/store.go",
+			Language:     "Go",
+			Symbols: []*scippb.SymbolInformation{{
+				Symbol:                 symIfaceV2,
+				DisplayName:            "Get",
+				SignatureDocumentation: &scippb.Signature{Text: "Get(k string) string"},
+			}},
+			Occurrences: []*scippb.Occurrence{
+				{Range: []int32{2, 1, 4}, Symbol: symIfaceV2, SymbolRoles: int32(scippb.SymbolRole_Definition)},
+				// Interface caller in api repo.
+				{Range: []int32{10, 4, 7}, Symbol: symIfaceV2, SymbolRoles: int32(scippb.SymbolRole_ReadAccess)},
+				// PubA and PubB definitions and references (used to test unauthorized edge isolation).
+				{Range: []int32{20, 5, 9}, Symbol: symPubA, SymbolRoles: int32(scippb.SymbolRole_Definition)},
+				{Range: []int32{21, 5, 9}, Symbol: symPubB, SymbolRoles: int32(scippb.SymbolRole_Definition)},
+				{Range: []int32{25, 2, 6}, Symbol: symPubB, SymbolRoles: int32(scippb.SymbolRole_ReadAccess)},
+			},
+		}},
+	}
+
+	// MemStore declares two SymbolInformation entries for the same symbol to
+	// verify ON CONFLICT flag OR-merging (IsImplementation | IsReference), and
+	// targets symIfaceV1 to verify cross-repo version mismatch via norm_key.
+	memIdx := &scippb.Index{
+		Documents: []*scippb.Document{{
+			RelativePath: "mem/mem.go",
+			Language:     "Go",
+			Symbols: []*scippb.SymbolInformation{
+				{
+					Symbol:                 symMemImpl,
+					DisplayName:            "Get",
+					SignatureDocumentation: &scippb.Signature{Text: "func (m *MemStore) Get(k string) string"},
+					Relationships: []*scippb.Relationship{{
+						Symbol:           symIfaceV1,
+						IsImplementation: true,
+					}},
+				},
+				{
+					Symbol: symMemImpl,
+					Relationships: []*scippb.Relationship{{
+						Symbol:      symIfaceV1,
+						IsReference: true,
+					}},
+				},
+			},
+			Occurrences: []*scippb.Occurrence{
+				{Range: []int32{4, 18, 21}, Symbol: symMemImpl, SymbolRoles: int32(scippb.SymbolRole_Definition)},
+				// Direct caller of MemStore#Get.
+				{Range: []int32{12, 4, 7}, Symbol: symMemImpl, SymbolRoles: int32(scippb.SymbolRole_ReadAccess)},
+				// Duplicate location: both symMemImpl and symIfaceV1 recorded at line 15, col 4.
+				{Range: []int32{15, 4, 7}, Symbol: symMemImpl, SymbolRoles: int32(scippb.SymbolRole_ReadAccess)},
+				{Range: []int32{15, 4, 7}, Symbol: symIfaceV1, SymbolRoles: int32(scippb.SymbolRole_ReadAccess)},
+			},
+		}},
+	}
+
+	// SQLStore declares IsImplementation only (not IsReference).
+	sqlIdx := &scippb.Index{
+		Documents: []*scippb.Document{{
+			RelativePath: "sql/sql.go",
+			Language:     "Go",
+			Symbols: []*scippb.SymbolInformation{{
+				Symbol:                 symSQLImpl,
+				DisplayName:            "Get",
+				SignatureDocumentation: &scippb.Signature{Text: "func (s *SQLStore) Get(k string) string"},
+				Relationships: []*scippb.Relationship{{
+					Symbol:           symIfaceV2,
+					IsImplementation: true,
+				}},
+			}},
+			Occurrences: []*scippb.Occurrence{
+				{Range: []int32{6, 18, 21}, Symbol: symSQLImpl, SymbolRoles: int32(scippb.SymbolRole_Definition)},
+				{Range: []int32{18, 4, 7}, Symbol: symSQLImpl, SymbolRoles: int32(scippb.SymbolRole_ReadAccess)},
+			},
+		}},
+	}
+
+	// GrandStore implements MemStore (2 hops away from Store).
+	grandIdx := &scippb.Index{
+		Documents: []*scippb.Document{{
+			RelativePath: "grand/grand.go",
+			Language:     "Go",
+			Symbols: []*scippb.SymbolInformation{{
+				Symbol: symGrand,
+				Relationships: []*scippb.Relationship{{
+					Symbol:           symMemImpl,
+					IsImplementation: true,
+					IsReference:      true,
+				}},
+			}},
+			Occurrences: []*scippb.Occurrence{
+				{Range: []int32{3, 18, 21}, Symbol: symGrand, SymbolRoles: int32(scippb.SymbolRole_Definition)},
+				{Range: []int32{9, 4, 7}, Symbol: symGrand, SymbolRoles: int32(scippb.SymbolRole_ReadAccess)},
+			},
+		}},
+	}
+
+	// Secret repo declares an implementation of Store AND an edge PubA -> PubB.
+	secretIdx := &scippb.Index{
+		Documents: []*scippb.Document{{
+			RelativePath: "vault/vault.go",
+			Language:     "Go",
+			Symbols: []*scippb.SymbolInformation{
+				{
+					Symbol: symVaultImpl,
+					Relationships: []*scippb.Relationship{{
+						Symbol:           symIfaceV2,
+						IsImplementation: true,
+						IsReference:      true,
+					}},
+				},
+				{
+					Symbol: symPubA,
+					Relationships: []*scippb.Relationship{{
+						Symbol:      symPubB,
+						IsReference: true,
+					}},
+				},
+			},
+			Occurrences: []*scippb.Occurrence{
+				{Range: []int32{5, 18, 21}, Symbol: symVaultImpl, SymbolRoles: int32(scippb.SymbolRole_Definition)},
+				{Range: []int32{11, 4, 7}, Symbol: symVaultImpl, SymbolRoles: int32(scippb.SymbolRole_ReadAccess)},
+			},
+		}},
+	}
+
+	baseTime := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	outDB := filepath.Join(tmp, "rel.sqlite")
+	if _, err := scip.CompactFiles(ctx, outDB, []scip.RepoInput{
+		{Name: "github.com/org/api", IndexedAt: baseTime, GitHubRepoID: 1, SCIPPaths: []string{writeSCIPFile(t, tmp, "api.scip", apiIdx, false)}},
+		{Name: "github.com/org/mem", IndexedAt: baseTime, GitHubRepoID: 2, SCIPPaths: []string{writeSCIPFile(t, tmp, "mem.scip", memIdx, false)}},
+		{Name: "github.com/org/sql", IndexedAt: baseTime, GitHubRepoID: 3, SCIPPaths: []string{writeSCIPFile(t, tmp, "sql.scip", sqlIdx, false)}},
+		{Name: "github.com/org/grand", IndexedAt: baseTime, GitHubRepoID: 4, SCIPPaths: []string{writeSCIPFile(t, tmp, "grand.scip", grandIdx, false)}},
+		{Name: "github.com/org/secret", IndexedAt: baseTime, GitHubRepoID: 99, SCIPPaths: []string{writeSCIPFile(t, tmp, "secret.scip", secretIdx, false)}},
+	}); err != nil {
+		t.Fatalf("CompactFiles: %v", err)
+	}
+
+	store, err := scip.OpenFile(ctx, outDB, scip.Options{Logger: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatalf("OpenFile: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	pubScope := index.OnlyGrants(
+		index.RepoGrant{Name: "github.com/org/api", CreatedAt: baseTime.Add(-time.Hour), RepoID: 1},
+		index.RepoGrant{Name: "github.com/org/mem", CreatedAt: baseTime.Add(-time.Hour), RepoID: 2},
+		index.RepoGrant{Name: "github.com/org/sql", CreatedAt: baseTime.Add(-time.Hour), RepoID: 3},
+		index.RepoGrant{Name: "github.com/org/grand", CreatedAt: baseTime.Add(-time.Hour), RepoID: 4},
+	)
+	view := store.View(pubScope)
+
+	// Implementations of Store#Get: MemStore and SQLStore (cross-repo + version mismatch), never VaultStore.
+	impls, err := view.Implementations(ctx, "github.com/org/api", symIfaceV2, 10)
+	if err != nil {
+		t.Fatalf("Implementations: %v", err)
+	}
+	if impls.Truncated || len(impls.Definitions) != 2 {
+		t.Fatalf("Implementations = (%d, truncated=%v), want (2, false)", len(impls.Definitions), impls.Truncated)
+	}
+	gotRepos := []string{impls.Definitions[0].Repo.Name, impls.Definitions[1].Repo.Name}
+	if gotRepos[0] != "github.com/org/mem" || gotRepos[1] != "github.com/org/sql" {
+		t.Fatalf("Implementations repos = %v, want [mem sql]", gotRepos)
+	}
+	if impls.Definitions[0].Doc == nil || !strings.Contains(impls.Definitions[0].Doc.Signature, "MemStore") {
+		t.Errorf("MemStore Doc = %+v, want signature", impls.Definitions[0].Doc)
+	}
+
+	// Implementations truncation with limit=1.
+	implsLim, err := view.Implementations(ctx, "github.com/org/api", symIfaceV2, 1)
+	if err != nil {
+		t.Fatalf("Implementations(limit=1): %v", err)
+	}
+	if !implsLim.Truncated || len(implsLim.Definitions) != 1 {
+		t.Fatalf("Implementations(limit=1) = (%d, truncated=%v), want (1, true)", len(implsLim.Definitions), implsLim.Truncated)
+	}
+
+	// Local symbol returns empty Implementations.
+	localImpls, err := view.Implementations(ctx, "github.com/org/api", "local 0", 10)
+	if err != nil || len(localImpls.Definitions) != 0 {
+		t.Fatalf("Implementations(local) = (%+v, %v), want empty", localImpls, err)
+	}
+
+	// References of MemStore#Get:
+	// - Direct: mem/mem.go:12 and mem/mem.go:15
+	// - Related forward (Store#Get): store/store.go:10; mem/mem.go:15 deduped!
+	// - Related reverse (GrandStore#Get has IsReference -> MemStore): grand/grand.go:9
+	memRefs, err := view.References(ctx, "github.com/org/mem", "mem/mem.go", symMemImpl, 20)
+	if err != nil {
+		t.Fatalf("References(MemStore): %v", err)
+	}
+	if memRefs.Truncated || len(memRefs.References) != 4 {
+		t.Fatalf("References(MemStore) = %+v, want 4 refs", memRefs)
+	}
+	gotMemPaths := make([]string, 0, len(memRefs.References))
+	for _, r := range memRefs.References {
+		if r.Repo.Name == "github.com/org/secret" {
+			t.Fatalf("secret repo leaked in References(MemStore)")
+		}
+		gotMemPaths = append(gotMemPaths, r.Path)
+	}
+	for _, wantPath := range []string{"mem/mem.go", "store/store.go", "grand/grand.go"} {
+		if !strings.Contains(strings.Join(gotMemPaths, ","), wantPath) {
+			t.Fatalf("References(MemStore) paths = %v, missing %s", gotMemPaths, wantPath)
+		}
+	}
+
+	// References of Store#Get:
+	// - Direct: store/store.go:10, mem/mem.go:15 (ViaRelationship=false)
+	// - Reverse IsReference: MemStore#Get -> mem/mem.go:12 (ViaRelationship=true; line 15 deduped)
+	// - SQLStore#Get has IsImplementation only (no IsReference), so sql/sql.go:18 is NOT included.
+	// - VaultStore#Get is out of scope, so vault/vault.go:11 is NOT included.
+	ifaceRefs, err := view.References(ctx, "github.com/org/api", "store/store.go", symIfaceV2, 20)
+	if err != nil {
+		t.Fatalf("References(Store): %v", err)
+	}
+	if len(ifaceRefs.References) != 3 {
+		t.Fatalf("References(Store) = %+v, want 3 refs", ifaceRefs)
+	}
+	for _, r := range ifaceRefs.References {
+		if r.Repo.Name == "github.com/org/sql" || r.Repo.Name == "github.com/org/secret" {
+			t.Fatalf("unexpected repo %s in References(Store)", r.Repo.Name)
+		}
+	}
+
+	// SQLStore#Get has IsImplementation only (no IsReference), so its References
+	// must NOT expand to Store#Get's callers (mirrors Dog# -> Animal# in SCIP spec).
+	sqlRefs, err := view.References(ctx, "github.com/org/sql", "sql/sql.go", symSQLImpl, 20)
+	if err != nil {
+		t.Fatalf("References(SQLStore): %v", err)
+	}
+	if len(sqlRefs.References) != 1 || sqlRefs.References[0].Repo.Name != "github.com/org/sql" {
+		t.Fatalf("References(SQLStore) = %+v, want only direct sql ref", sqlRefs.References)
+	}
+
+	// 1-hop boundary: References of GrandStore#Get includes MemStore callers
+	// (1 hop), NOT Store#Get callers (2 hops).
+	grandRefs, err := view.References(ctx, "github.com/org/grand", "grand/grand.go", symGrand, 20)
+	if err != nil {
+		t.Fatalf("References(GrandStore): %v", err)
+	}
+	for _, r := range grandRefs.References {
+		if r.Repo.Name == "github.com/org/api" {
+			t.Fatalf("2-hop reference leaked into References(GrandStore): %+v", r)
+		}
+	}
+	if len(grandRefs.References) != 3 {
+		t.Fatalf("References(GrandStore) count = %d, want 3 (1 direct + 2 MemStore refs)", len(grandRefs.References))
+	}
+
+	// Scope isolation on relationship edges: secret repo declared PubA -> PubB,
+	// so pubScope (without secret) must NOT see PubB's reference when querying PubA.
+	pubARefs, err := view.References(ctx, "github.com/org/api", "store/store.go", symPubA, 10)
+	if err != nil {
+		t.Fatalf("References(PubA): %v", err)
+	}
+	if len(pubARefs.References) != 0 {
+		t.Fatalf("unauthorized edge leaked in References(PubA): %+v", pubARefs.References)
+	}
+
+	// With full scope (including secret), the PubA -> PubB edge IS visible.
+	allView := store.View(index.All())
+	pubARefsAll, err := allView.References(ctx, "github.com/org/api", "store/store.go", symPubA, 10)
+	if err != nil {
+		t.Fatalf("References(PubA, all): %v", err)
+	}
+	if len(pubARefsAll.References) != 1 || pubARefsAll.References[0].Path != "store/store.go" {
+		t.Fatalf("References(PubA, all) = %+v, want 1 related ref", pubARefsAll)
+	}
+}
+
+func TestRelDefinitionFallback(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	tmp := t.TempDir()
+
+	const (
+		symAlias  = "scip-go gomod github.com/org/app v1.0.0 pkg/Alias."
+		symTarget = "scip-go gomod github.com/org/lib v1.0.0 pkg/Target#"
+	)
+
+	libIdx := &scippb.Index{
+		Documents: []*scippb.Document{{
+			RelativePath: "pkg/target.go",
+			Language:     "Go",
+			Symbols: []*scippb.SymbolInformation{{
+				Symbol:                 symTarget,
+				DisplayName:            "Target",
+				SignatureDocumentation: &scippb.Signature{Text: "type Target struct{}"},
+			}},
+			Occurrences: []*scippb.Occurrence{
+				{Range: []int32{2, 5, 11}, Symbol: symTarget, SymbolRoles: int32(scippb.SymbolRole_Definition)},
+			},
+		}},
+	}
+	appIdx := &scippb.Index{
+		Documents: []*scippb.Document{{
+			RelativePath: "pkg/alias.go",
+			Language:     "Go",
+			Symbols: []*scippb.SymbolInformation{{
+				Symbol: symAlias,
+				Relationships: []*scippb.Relationship{{
+					Symbol:       symTarget,
+					IsDefinition: true,
+				}},
+			}},
+			Occurrences: []*scippb.Occurrence{
+				{Range: []int32{4, 2, 7}, Symbol: symAlias, SymbolRoles: int32(scippb.SymbolRole_ReadAccess)},
+			},
+		}},
+	}
+
+	baseTime := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	outDB := filepath.Join(tmp, "reldef.sqlite")
+	if _, err := scip.CompactFiles(ctx, outDB, []scip.RepoInput{
+		{Name: "github.com/org/lib", IndexedAt: baseTime, GitHubRepoID: 1, SCIPPaths: []string{writeSCIPFile(t, tmp, "lib.scip", libIdx, false)}},
+		{Name: "github.com/org/app", IndexedAt: baseTime, GitHubRepoID: 2, SCIPPaths: []string{writeSCIPFile(t, tmp, "app.scip", appIdx, false)}},
+	}); err != nil {
+		t.Fatalf("CompactFiles: %v", err)
+	}
+
+	store, err := scip.OpenFile(ctx, outDB, scip.Options{Logger: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatalf("OpenFile: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	// Permitted caller sees Target's definition via RelDefinition fallback.
+	defs, err := store.View(index.All()).Definitions(ctx, "github.com/org/app", "pkg/alias.go", symAlias, 10)
+	if err != nil {
+		t.Fatalf("Definitions(Alias): %v", err)
+	}
+	if len(defs.Definitions) != 1 || defs.Definitions[0].Symbol != symTarget {
+		t.Fatalf("Definitions(Alias) = %+v, want Target definition", defs)
+	}
+
+	// Scope lacking the edge repo (app) must not follow app's RelDefinition edge.
+	libOnlyScope := index.OnlyGrants(index.RepoGrant{Name: "github.com/org/lib", CreatedAt: baseTime.Add(-time.Hour), RepoID: 1})
+	defsLibOnly, err := store.View(libOnlyScope).Definitions(ctx, "github.com/org/lib", "pkg/target.go", symAlias, 10)
+	if err != nil {
+		t.Fatalf("Definitions(Alias, libOnly): %v", err)
+	}
+	if len(defsLibOnly.Definitions) != 0 {
+		t.Fatalf("Definitions(Alias, libOnly) leaked %+v", defsLibOnly.Definitions)
+	}
+}

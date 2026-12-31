@@ -67,6 +67,7 @@ type Definition struct {
 type DefinitionResult struct {
 	Definitions     []Definition
 	VersionFallback bool
+	Truncated       bool
 	// ExternalDoc is populated when Definitions is empty and the caller's own
 	// permitted repository recorded hover documentation for the symbol.
 	ExternalDoc *SymbolDoc
@@ -82,6 +83,15 @@ type Reference struct {
 	Symbol       string
 	Version      string
 	ExactVersion bool
+}
+
+const maxRelatedNormKeys = 64
+
+type locKey struct {
+	repoID    int64
+	path      string
+	startLine int32
+	startCol  int32
 }
 
 // ReferenceResult holds resolved references and whether more permitted
@@ -213,26 +223,18 @@ func (v *View) Definitions(ctx context.Context, repo, path, rawSymbol string, li
 		}
 	}
 
-	if len(res.Definitions) > 0 {
-		type docCacheKey struct {
-			symbol string
-			repoID int64
+	if len(res.Definitions) == 0 && normKey != "" {
+		relDefs, truncated, err := v.queryRelatedDefinitions(ctx, snap, queryForwardRelNormKeys, normKey, RelDefinition, limit)
+		if err != nil {
+			return nil, err
 		}
-		docCache := make(map[docCacheKey]*SymbolDoc, len(res.Definitions))
-		for i := range res.Definitions {
-			key := docCacheKey{
-				symbol: res.Definitions[i].Symbol,
-				repoID: res.Definitions[i].Repo.RepoID,
-			}
-			doc, ok := docCache[key]
-			if !ok {
-				doc, err = v.lookupSymbolDoc(ctx, snap, key.symbol, key.repoID, callerRepoID)
-				if err != nil {
-					return nil, err
-				}
-				docCache[key] = doc
-			}
-			res.Definitions[i].Doc = doc
+		res.Definitions = relDefs
+		res.Truncated = truncated
+	}
+
+	if len(res.Definitions) > 0 {
+		if err := v.attachSymbolDocs(ctx, snap, res.Definitions, callerRepoID); err != nil {
+			return nil, err
 		}
 	}
 
@@ -244,6 +246,73 @@ func (v *View) Definitions(ctx context.Context, repo, path, rawSymbol string, li
 		res.ExternalDoc = extDoc
 	}
 	return res, nil
+}
+
+// Implementations resolves definitions of symbols that declare an
+// is_implementation relationship targeting rawSymbol across permitted
+// repositories. Local symbols return an empty result.
+func (v *View) Implementations(ctx context.Context, repo, rawSymbol string, limit int) (*DefinitionResult, error) {
+	snap := v.store.acquire()
+	if snap == nil {
+		return nil, ErrUnavailable
+	}
+	defer snap.release()
+
+	if r, ok := snap.repos[repo]; ok && !v.permitted(r) {
+		return nil, ErrOutOfScope
+	}
+	if scippb.IsLocalSymbol(rawSymbol) {
+		return &DefinitionResult{}, nil
+	}
+
+	_, normKey, _, isLocal := CanonicalizeSymbol(rawSymbol, repo)
+	if isLocal || normKey == "" {
+		return &DefinitionResult{}, nil
+	}
+
+	var callerRepoID int64
+	if callerRepo, ok := snap.repos[repo]; ok && v.permitted(callerRepo) {
+		callerRepoID = callerRepo.RepoID
+	}
+
+	defs, truncated, err := v.queryRelatedDefinitions(ctx, snap, queryReverseRelNormKeys, normKey, RelImplementation, limit)
+	if err != nil {
+		return nil, err
+	}
+	if len(defs) > 0 {
+		if err := v.attachSymbolDocs(ctx, snap, defs, callerRepoID); err != nil {
+			return nil, err
+		}
+	}
+	return &DefinitionResult{
+		Definitions: defs,
+		Truncated:   truncated,
+	}, nil
+}
+
+func (v *View) attachSymbolDocs(ctx context.Context, snap *snapshot, defs []Definition, callerRepoID int64) error {
+	type docCacheKey struct {
+		symbol string
+		repoID int64
+	}
+	docCache := make(map[docCacheKey]*SymbolDoc, len(defs))
+	for i := range defs {
+		key := docCacheKey{
+			symbol: defs[i].Symbol,
+			repoID: defs[i].Repo.RepoID,
+		}
+		doc, ok := docCache[key]
+		if !ok {
+			var err error
+			doc, err = v.lookupSymbolDoc(ctx, snap, key.symbol, key.repoID, callerRepoID)
+			if err != nil {
+				return err
+			}
+			docCache[key] = doc
+		}
+		defs[i].Doc = doc
+	}
+	return nil
 }
 
 func (v *View) localDefinitions(ctx context.Context, snap *snapshot, repo, path, rawSymbol string, limit int) (*DefinitionResult, error) {
@@ -368,7 +437,129 @@ const (
 		JOIN documents doc ON doc.doc_id = r.doc_id
 		WHERE s.symbol = ?
 		ORDER BY (s.symbol != ?) ASC, r.repo_id ASC, r.doc_id ASC, r.start_line ASC, r.start_col ASC`
+
+	queryForwardRelNormKeys = `
+		SELECT sr.repo_id, dst.norm_key
+		FROM symbols src
+		JOIN symbol_relationships sr ON sr.src_sym_id = src.sym_id
+		JOIN symbols dst ON dst.sym_id = sr.dst_sym_id
+		WHERE src.norm_key = ? AND (sr.flags & ?) != 0`
+
+	queryReverseRelNormKeys = `
+		SELECT sr.repo_id, src.norm_key
+		FROM symbols dst
+		JOIN symbol_relationships sr ON sr.dst_sym_id = dst.sym_id
+		JOIN symbols src ON src.sym_id = sr.src_sym_id
+		WHERE dst.norm_key = ? AND (sr.flags & ?) != 0`
 )
+
+func (v *View) collectRelNormKeys(ctx context.Context, snap *snapshot, query, startNormKey string, mask RelationshipFlags, dst map[string]struct{}) error {
+	rows, err := snap.db.QueryContext(ctx, query, startNormKey, uint8(mask))
+	if err != nil {
+		return fmt.Errorf("scip: query symbol_relationships: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		var repoID int64
+		var relatedNormKey string
+		if err := rows.Scan(&repoID, &relatedNormKey); err != nil {
+			return fmt.Errorf("scip: scan symbol_relationship: %w", err)
+		}
+		if relatedNormKey == "" || relatedNormKey == startNormKey {
+			continue
+		}
+		r, ok := snap.byID[repoID]
+		if !ok || !v.permitted(r) {
+			continue
+		}
+		dst[relatedNormKey] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("scip: iterate symbol_relationships: %w", err)
+	}
+	return nil
+}
+
+func sortedCappedKeys(m map[string]struct{}, maxKeys int) ([]string, bool) {
+	if len(m) == 0 {
+		return nil, false
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	if maxKeys > 0 && len(keys) > maxKeys {
+		return keys[:maxKeys], true
+	}
+	return keys, false
+}
+
+func compareDefinitions(a, b Definition) int {
+	aFwd := a.Roles&int32(scippb.SymbolRole_ForwardDefinition) != 0
+	bFwd := b.Roles&int32(scippb.SymbolRole_ForwardDefinition) != 0
+	if aFwd != bFwd {
+		if aFwd {
+			return 1
+		}
+		return -1
+	}
+	if c := cmp.Compare(a.Repo.RepoID, b.Repo.RepoID); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.Path, b.Path); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.Range.StartLine, b.Range.StartLine); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.Range.StartCol, b.Range.StartCol)
+}
+
+func (v *View) queryRelatedDefinitions(ctx context.Context, snap *snapshot, relQuery, startNormKey string, mask RelationshipFlags, limit int) ([]Definition, bool, error) {
+	relSet := make(map[string]struct{})
+	if err := v.collectRelNormKeys(ctx, snap, relQuery, startNormKey, mask, relSet); err != nil {
+		return nil, false, err
+	}
+	relKeys, capped := sortedCappedKeys(relSet, maxRelatedNormKeys)
+	if len(relKeys) == 0 {
+		return nil, false, nil
+	}
+
+	perKeyLimit := 0
+	if limit > 0 {
+		perKeyLimit = limit + 1
+	}
+	seen := make(map[locKey]struct{})
+	var defs []Definition
+	for _, rk := range relKeys {
+		found, err := v.queryDefinitions(ctx, snap, true, rk, perKeyLimit)
+		if err != nil {
+			return nil, false, err
+		}
+		for _, d := range found {
+			lk := locKey{
+				repoID:    d.Repo.RepoID,
+				path:      d.Path,
+				startLine: d.Range.StartLine,
+				startCol:  d.Range.StartCol,
+			}
+			if _, dup := seen[lk]; dup {
+				continue
+			}
+			seen[lk] = struct{}{}
+			defs = append(defs, d)
+		}
+	}
+	slices.SortFunc(defs, compareDefinitions)
+	truncated := capped
+	if limit > 0 && len(defs) > limit {
+		defs = defs[:limit]
+		truncated = true
+	}
+	return defs, truncated, nil
+}
 
 func (v *View) queryDefinitions(ctx context.Context, snap *snapshot, byNormKey bool, key string, limit int) ([]Definition, error) {
 	query := queryDefinitionsBySymbol
@@ -524,6 +715,7 @@ func (v *View) References(ctx context.Context, repo, path, rawSymbol string, lim
 	if limit > 0 {
 		res.References = make([]Reference, 0, min(limit, 64))
 	}
+	seen := make(map[locKey]struct{})
 	for rows.Next() {
 		var repoID int64
 		var ref Reference
@@ -539,10 +731,20 @@ func (v *View) References(ctx context.Context, repo, path, rawSymbol string, lim
 		if !ok || !v.permitted(r) {
 			continue
 		}
+		lk := locKey{
+			repoID:    repoID,
+			path:      ref.Path,
+			startLine: ref.Range.StartLine,
+			startCol:  ref.Range.StartCol,
+		}
+		if _, dup := seen[lk]; dup {
+			continue
+		}
 		if limit > 0 && len(res.References) >= limit {
 			res.Truncated = true
 			break
 		}
+		seen[lk] = struct{}{}
 		ref.Repo = r.clone()
 		ref.ExactVersion = ref.Symbol == canonical
 		res.References = append(res.References, ref)
@@ -550,7 +752,74 @@ func (v *View) References(ctx context.Context, repo, path, rawSymbol string, lim
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("scip: iterate references: %w", err)
 	}
+
+	if !res.Truncated && normKey != "" {
+		if err := v.appendRelatedReferences(ctx, snap, normKey, canonical, limit, seen, res); err != nil {
+			return nil, err
+		}
+	}
 	return res, nil
+}
+
+func (v *View) appendRelatedReferences(ctx context.Context, snap *snapshot, startNormKey, canonical string, limit int, seen map[locKey]struct{}, res *ReferenceResult) error {
+	relSet := make(map[string]struct{})
+	if err := v.collectRelNormKeys(ctx, snap, queryForwardRelNormKeys, startNormKey, RelReference, relSet); err != nil {
+		return err
+	}
+	if err := v.collectRelNormKeys(ctx, snap, queryReverseRelNormKeys, startNormKey, RelReference, relSet); err != nil {
+		return err
+	}
+	relKeys, capped := sortedCappedKeys(relSet, maxRelatedNormKeys)
+	if capped {
+		res.Truncated = true
+	}
+	for _, rk := range relKeys {
+		rows, err := snap.db.QueryContext(ctx, queryReferencesByNormKey, rk, canonical)
+		if err != nil {
+			return fmt.Errorf("scip: query related references: %w", err)
+		}
+		for rows.Next() {
+			var repoID int64
+			var ref Reference
+			if err := rows.Scan(
+				&repoID, &ref.Path,
+				&ref.Range.StartLine, &ref.Range.StartCol, &ref.Range.EndCol,
+				&ref.Roles, &ref.Symbol, &ref.Version,
+			); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("scip: scan related reference: %w", err)
+			}
+			ref.Range.EndLine = ref.Range.StartLine
+			r, ok := snap.byID[repoID]
+			if !ok || !v.permitted(r) {
+				continue
+			}
+			lk := locKey{
+				repoID:    repoID,
+				path:      ref.Path,
+				startLine: ref.Range.StartLine,
+				startCol:  ref.Range.StartCol,
+			}
+			if _, dup := seen[lk]; dup {
+				continue
+			}
+			if limit > 0 && len(res.References) >= limit {
+				res.Truncated = true
+				_ = rows.Close()
+				return nil
+			}
+			seen[lk] = struct{}{}
+			ref.Repo = r.clone()
+			ref.ExactVersion = false
+			res.References = append(res.References, ref)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scip: iterate related references: %w", err)
+		}
+		_ = rows.Close()
+	}
+	return nil
 }
 
 func (v *View) localReferences(ctx context.Context, snap *snapshot, repo, path, rawSymbol string, limit int) (*ReferenceResult, error) {
