@@ -128,8 +128,14 @@ func (r *Refresher) Refresh(ctx context.Context) error {
 }
 
 type ghRepo struct {
+	ID       int64     `json:"id"`
 	FullName string    `json:"full_name"`
 	Created  time.Time `json:"created_at"`
+}
+
+type readableRepo struct {
+	grant    tools.RepoGrant
+	fullName string
 }
 
 type ghUser struct {
@@ -143,11 +149,15 @@ func (r *Refresher) refreshOrg(ctx context.Context, org string) (orgGrants, erro
 	if err != nil {
 		return og, err
 	}
-	names, full, err := r.readable(ctx, org, auth)
+	repos, err := r.readable(ctx, org, auth)
 	if err != nil {
 		return og, err
 	}
-	og.all = tools.OnlyRepos(names...)
+	allGrants := make([]tools.RepoGrant, len(repos))
+	for i, repo := range repos {
+		allGrants[i] = repo.grant
+	}
+	og.all = tools.OnlyRepoGrants(allGrants...)
 
 	var details struct {
 		Base *string `json:"default_repository_permission"`
@@ -168,36 +178,38 @@ func (r *Refresher) refreshOrg(ctx context.Context, org string) (orgGrants, erro
 	}
 
 	byUser := map[UserID][]string{}
-	for i, name := range names {
+	for _, repo := range repos {
 		type collaborator struct {
 			ghUser
 			Permissions struct {
 				Pull bool `json:"pull"`
 			} `json:"permissions"`
 		}
-		cs, err := list(ctx, r.api, auth, "/repos/"+full[i]+"/collaborators", url.Values{"affiliation": {"all"}}, array[collaborator])
+		cs, err := list(ctx, r.api, auth, "/repos/"+repo.fullName+"/collaborators", url.Values{"affiliation": {"all"}}, array[collaborator])
 		if err != nil {
 			return og, err
 		}
 		for _, c := range cs {
 			if c.Permissions.Pull {
-				byUser[c.ID] = append(byUser[c.ID], name)
+				byUser[c.ID] = append(byUser[c.ID], repo.grant.Name)
 			}
 		}
 	}
 	og.byUser = make(map[UserID]tools.Scope, len(byUser))
-	for u, repos := range byUser {
-		og.byUser[u] = tools.OnlyRepos(repos...)
+	for u, names := range byUser {
+		og.byUser[u] = og.all.Subset(names...)
 	}
 	return og, nil
 }
 
-// readable returns the indexed repositories of org that GitHub lists, by
-// Zoekt's exact name, and the GitHub full name of each. A repository that
-// GitHub created after Zoekt indexed one of that name is left out, because
-// the index holds an older repository's code.
-func (r *Refresher) readable(ctx context.Context, org, auth string) (names, full []string, err error) {
+// readable returns the indexed repositories of org that GitHub lists, with
+// Zoekt's exact name, GitHub's creation timestamp and repository ID, and
+// GitHub's full name of each. A repository that GitHub created after Zoekt
+// indexed one of that name is left out, because the index holds an older
+// repository's code.
+func (r *Refresher) readable(ctx context.Context, org, auth string) ([]readableRepo, error) {
 	var listed []ghRepo
+	var err error
 	if r.creds.installation() {
 		listed, err = list(ctx, r.api, auth, "/installation/repositories", nil, func(raw json.RawMessage) ([]ghRepo, error) {
 			var page struct {
@@ -210,7 +222,7 @@ func (r *Refresher) readable(ctx context.Context, org, auth string) (names, full
 		listed, err = list(ctx, r.api, auth, "/orgs/"+org+"/repos", url.Values{"type": {"all"}}, array[ghRepo])
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	onGitHub := make(map[string]ghRepo, len(listed))
 	for _, g := range listed {
@@ -223,8 +235,9 @@ func (r *Refresher) readable(ctx context.Context, org, auth string) (names, full
 	prefix := "github.com/" + org + "/"
 	indexed, err := r.index.Repos(ctx, "(?i)^"+regexp.QuoteMeta(prefix))
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
+	repos := make([]readableRepo, 0, min(len(indexed), len(onGitHub)))
 	for _, ir := range indexed {
 		if len(ir.Name) <= len(prefix) || !strings.EqualFold(ir.Name[:len(prefix)], prefix) || strings.Contains(ir.Name[len(prefix):], "/") {
 			continue
@@ -233,8 +246,14 @@ func (r *Refresher) readable(ctx context.Context, org, auth string) (names, full
 		if !ok || ir.IndexedAt.Before(g.Created) {
 			continue
 		}
-		names = append(names, ir.Name)
-		full = append(full, g.FullName)
+		repos = append(repos, readableRepo{
+			grant: tools.RepoGrant{
+				Name:      ir.Name,
+				CreatedAt: g.Created,
+				RepoID:    g.ID,
+			},
+			fullName: g.FullName,
+		})
 	}
-	return names, full, nil
+	return repos, nil
 }

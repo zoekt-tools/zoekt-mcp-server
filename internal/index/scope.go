@@ -1,28 +1,83 @@
 package index
 
-import "github.com/sourcegraph/zoekt/query"
+import (
+	"time"
+
+	"github.com/sourcegraph/zoekt/query"
+)
+
+// RepoGrant identifies a permitted repository together with optional
+// creation-time and repository-ID bounds for out-of-band artifacts.
+type RepoGrant struct {
+	Name      string
+	CreatedAt time.Time
+	RepoID    int64
+}
+
+func (g RepoGrant) permits(indexedAt time.Time, repoID int64) bool {
+	if g.RepoID != 0 && repoID != 0 && g.RepoID != repoID {
+		return false
+	}
+	if !g.CreatedAt.IsZero() && (indexedAt.IsZero() || indexedAt.Before(g.CreatedAt)) {
+		return false
+	}
+	return true
+}
+
+type repoSet struct {
+	names  map[string]bool
+	grants map[string]RepoGrant
+}
 
 // Scope is a union of repository sets. Each set is immutable once built, so
 // a union shares the sets of its members instead of copying them. The zero
 // Scope holds no repositories.
 type Scope struct {
 	all  bool
-	sets []map[string]bool
+	sets []repoSet
 }
 
 // All permits every indexed repository.
 func All() Scope { return Scope{all: true} }
 
-// Only permits the exact repository names supplied.
+// Only permits the exact repository names supplied. Empty names are skipped.
 func Only(names ...string) Scope {
 	if len(names) == 0 {
 		return Scope{}
 	}
 	repos := make(map[string]bool, len(names))
 	for _, n := range names {
+		if n == "" {
+			continue
+		}
 		repos[n] = true
 	}
-	return Scope{sets: []map[string]bool{repos}}
+	if len(repos) == 0 {
+		return Scope{}
+	}
+	return Scope{sets: []repoSet{{names: repos}}}
+}
+
+// OnlyGrants permits the supplied repositories along with their optional
+// creation-time and repository-ID bounds. Grants with an empty Name are
+// skipped.
+func OnlyGrants(grants ...RepoGrant) Scope {
+	if len(grants) == 0 {
+		return Scope{}
+	}
+	names := make(map[string]bool, len(grants))
+	byName := make(map[string]RepoGrant, len(grants))
+	for _, g := range grants {
+		if g.Name == "" {
+			continue
+		}
+		names[g.Name] = true
+		byName[g.Name] = g
+	}
+	if len(names) == 0 {
+		return Scope{}
+	}
+	return Scope{sets: []repoSet{{names: names, grants: byName}}}
 }
 
 // Union combines scopes while sharing their immutable repository sets.
@@ -37,13 +92,60 @@ func Union(scopes ...Scope) Scope {
 	return u
 }
 
+// Subset returns a Scope permitting only the named repositories already
+// permitted by s, sharing s's immutable grant metadata without copying it.
+func (s Scope) Subset(names ...string) Scope {
+	if len(names) == 0 || s.Empty() {
+		return Scope{}
+	}
+	if s.all {
+		return Only(names...)
+	}
+	var out []repoSet
+	for _, set := range s.sets {
+		matched := make(map[string]bool)
+		for _, n := range names {
+			if set.names[n] {
+				matched[n] = true
+			}
+		}
+		if len(matched) > 0 {
+			out = append(out, repoSet{names: matched, grants: set.grants})
+		}
+	}
+	if len(out) == 0 {
+		return Scope{}
+	}
+	return Scope{sets: out}
+}
+
 // Contains reports whether the scope permits a repository.
 func (s Scope) Contains(repo string) bool {
 	if s.all {
 		return true
 	}
 	for _, set := range s.sets {
-		if set[repo] {
+		if set.names[repo] {
+			return true
+		}
+	}
+	return false
+}
+
+// ContainsAt reports whether the scope permits an artifact for repo indexed at
+// indexedAt with repository ID repoID. When a matching grant carries a non-zero
+// CreatedAt, a zero or earlier indexedAt is rejected. When both grant and
+// artifact carry non-zero repository IDs, they must match.
+func (s Scope) ContainsAt(repo string, indexedAt time.Time, repoID int64) bool {
+	if s.all {
+		return true
+	}
+	for _, set := range s.sets {
+		if !set.names[repo] {
+			continue
+		}
+		g, ok := set.grants[repo]
+		if !ok || g.permits(indexedAt, repoID) {
 			return true
 		}
 	}
@@ -62,13 +164,13 @@ func (s Scope) restrict(q query.Q) query.Q {
 		return q
 	}
 	if len(s.sets) == 1 {
-		return query.NewAnd(&query.RepoSet{Set: s.sets[0]}, q)
+		return query.NewAnd(&query.RepoSet{Set: s.sets[0].names}, q)
 	}
 	// Zoekt skips shards early only for a reposet directly under the root
 	// AND, so an OR of sets costs a check per shard but stays exact.
 	sets := make([]query.Q, len(s.sets))
 	for i, set := range s.sets {
-		sets[i] = &query.RepoSet{Set: set}
+		sets[i] = &query.RepoSet{Set: set.names}
 	}
 	return query.NewAnd(query.NewOr(sets...), q)
 }

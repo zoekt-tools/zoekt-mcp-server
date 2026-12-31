@@ -508,3 +508,118 @@ func TestNewRefresherWithGoogleKMS(t *testing.T) {
 		t.Fatalf("initialize with Cloud KMS and ADC: %v", err)
 	}
 }
+
+func TestRefreshPropagatesRepoGrantBounds(t *testing.T) {
+	t.Parallel()
+	const (
+		apiRepo     = "github.com/example-org/api"
+		webRepo     = "github.com/Example-Org/Web"
+		privateRepo = "github.com/example-private/secret"
+		opsRepo     = "github.com/example-private/ops"
+
+		apiID     int64 = 5001
+		webID     int64 = 5002
+		privateID int64 = 6001
+		opsID     int64 = 6002
+	)
+	apiCreated := time.Date(2024, 3, 10, 8, 0, 0, 0, time.UTC)
+	webCreated := time.Date(2024, 4, 15, 9, 30, 0, 0, time.UTC)
+	privateCreated := time.Date(2025, 1, 20, 14, 0, 0, 0, time.UTC)
+	opsCreated := time.Date(2025, 2, 5, 16, 45, 0, 0, time.UTC)
+
+	orgs := []githubtest.Org{
+		{
+			Login:   "Example-Org",
+			Base:    "read",
+			Members: []githubtest.User{user(alice, "alice"), user(bob, "bob")},
+			Repos: []githubtest.Repo{
+				{ID: apiID, Name: "api", Created: apiCreated},
+				{ID: webID, Name: "web", Created: webCreated},
+			},
+		},
+		{
+			Login:   "example-private",
+			Base:    "none",
+			Members: []githubtest.User{user(alice, "alice"), user(bob, "bob")},
+			Repos: []githubtest.Repo{
+				{ID: privateID, Name: "secret", Created: privateCreated, Collaborators: []githubtest.Collaborator{reader(alice, "alice")}},
+				{ID: opsID, Name: "ops", Created: opsCreated, Collaborators: []githubtest.Collaborator{reader(dave, "dave")}},
+			},
+		},
+	}
+
+	for _, tc := range []struct {
+		name           string
+		app            bool
+		wantListPrefix string
+		wantRequests   int
+	}{
+		{name: "token via orgs repos", app: false, wantListPrefix: "GET /orgs/example-org/repos", wantRequests: 7},
+		{name: "app via installation repositories", app: true, wantListPrefix: "GET /installation/repositories", wantRequests: 11},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			gh := githubtest.Serve(t, 100, orgs...)
+			s := newSetup(t, gh, indexOf(everyIndexed...), []string{"example-org", "example-private"}, func(c *config.GitHub) {
+				if tc.app {
+					c.Token, c.App = nil, &config.GitHubApp{ID: githubtest.AppID, PrivateKey: new(writeSecret(t, gh.AppKey))}
+				}
+			})
+			if err := s.r.Refresh(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+
+			reqs := gh.Requests()
+			if len(reqs) != tc.wantRequests {
+				t.Errorf("Refresh made %d HTTP requests (%v), want %d (no extra repo metadata calls)", len(reqs), reqs, tc.wantRequests)
+			}
+			if !slices.ContainsFunc(reqs, func(r string) bool { return strings.HasPrefix(r, tc.wantListPrefix) }) {
+				t.Errorf("requests %v did not include %s", reqs, tc.wantListPrefix)
+			}
+
+			now := s.clock.Now()
+			cases := []struct {
+				name    string
+				user    github.UserID
+				repo    string
+				created time.Time
+				repoID  int64
+			}{
+				{name: "every member org api", user: bob, repo: apiRepo, created: apiCreated, repoID: apiID},
+				{name: "every member org web", user: bob, repo: webRepo, created: webCreated, repoID: webID},
+				{name: "per collaborator org secret", user: alice, repo: privateRepo, created: privateCreated, repoID: privateID},
+				{name: "per collaborator org ops", user: dave, repo: opsRepo, created: opsCreated, repoID: opsID},
+			}
+			for _, c := range cases {
+				t.Run(c.name, func(t *testing.T) {
+					sc := s.r.Access(c.user, now).Scope
+					if !sc.ContainsAt(c.repo, c.created, c.repoID) {
+						t.Errorf("exact created_at and matching id rejected")
+					}
+					if !sc.ContainsAt(c.repo, c.created.Add(time.Minute), c.repoID) {
+						t.Errorf("newer indexed_at and matching id rejected")
+					}
+					if !sc.ContainsAt(c.repo, c.created, 0) {
+						t.Errorf("zero artifact repo id with valid timestamp rejected")
+					}
+					if sc.ContainsAt(c.repo, c.created.Add(-time.Second), c.repoID) {
+						t.Errorf("stale indexed_at accepted")
+					}
+					if sc.ContainsAt(c.repo, time.Time{}, c.repoID) {
+						t.Errorf("zero indexed_at accepted")
+					}
+					if sc.ContainsAt(c.repo, c.created.Add(time.Hour), c.repoID+999) {
+						t.Errorf("mismatched repo id accepted")
+					}
+				})
+			}
+
+			if s.r.Access(bob, now).Scope.ContainsAt(privateRepo, privateCreated, privateID) {
+				t.Error("bob unexpectedly passed ContainsAt on privateRepo")
+			}
+			if s.r.Access(dave, now).Scope.ContainsAt(apiRepo, apiCreated, apiID) {
+				t.Error("dave unexpectedly passed ContainsAt on apiRepo")
+			}
+		})
+	}
+}

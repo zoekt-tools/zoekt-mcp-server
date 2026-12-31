@@ -6,6 +6,7 @@
 package githubtest
 
 import (
+	"cmp"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -55,6 +56,9 @@ type Collaborator struct {
 
 // Repo describes a test repository and its collaborators.
 type Repo struct {
+	// ID is GitHub's numeric repository ID. Zero defaults to the 1-based index
+	// within Org.Repos.
+	ID int64
 	// Name is the repository name without the org, as GitHub spells it.
 	Name          string
 	Created       time.Time
@@ -324,8 +328,9 @@ func (s *Server) repos(org string) []map[string]any {
 	o := s.orgs[strings.ToLower(org)]
 	out := make([]map[string]any, len(o.Repos))
 	for i, repo := range o.Repos {
+		id := cmp.Or(repo.ID, int64(i+1))
 		out[i] = map[string]any{
-			"id":         i + 1,
+			"id":         id,
 			"name":       repo.Name,
 			"full_name":  o.Login + "/" + repo.Name,
 			"owner":      map[string]any{"login": o.Login},
