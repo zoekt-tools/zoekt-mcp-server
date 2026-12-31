@@ -76,6 +76,41 @@ func Union(scopes ...Scope) Scope {
 	return u
 }
 
+// Subset returns a Scope permitting only the named repositories already
+// permitted by s, sharing s's immutable grant metadata without copying it.
+func (s Scope) Subset(names ...string) Scope {
+	if len(names) == 0 || s.Empty() {
+		return Scope{}
+	}
+	if s.all {
+		return Only(names...)
+	}
+	var out []repoSet
+	for _, set := range s.sets {
+		var matched map[string]bool
+		for _, n := range names {
+			if !set.names[n] {
+				continue
+			}
+			if matched == nil {
+				hint := 0
+				if len(s.sets) == 1 {
+					hint = min(len(names), len(set.names))
+				}
+				matched = make(map[string]bool, hint)
+			}
+			matched[n] = true
+		}
+		if len(matched) > 0 {
+			out = append(out, repoSet{names: matched, grants: set.grants})
+		}
+	}
+	if len(out) == 0 {
+		return Scope{}
+	}
+	return Scope{sets: out}
+}
+
 // Contains reports whether the scope permits a repository.
 func (s Scope) Contains(repo string) bool {
 	if s.all {

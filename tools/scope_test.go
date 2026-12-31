@@ -72,6 +72,18 @@ func TestScopeRepoGrantsAndContainsAt(t *testing.T) {
 	if !tools.Union(apiGrant, tools.AllRepos()).ContainsAt("github.com/other/repo", time.Time{}, 0) {
 		t.Error("Union with AllRepos rejected arbitrary repo")
 	}
+
+	orgScope := tools.OnlyRepoGrants(
+		tools.RepoGrant{Name: apiRepo, CreatedAt: t0, RepoID: 101},
+		tools.RepoGrant{Name: webRepo, CreatedAt: t0.Add(time.Hour), RepoID: 202},
+	)
+	sub := orgScope.Subset(apiRepo, "github.com/org/missing")
+	if !sub.Contains(apiRepo) || sub.Contains(webRepo) || sub.Contains("github.com/org/missing") {
+		t.Fatalf("Subset membership mismatch")
+	}
+	if !sub.ContainsAt(apiRepo, t0, 101) || sub.ContainsAt(apiRepo, t0.Add(-time.Second), 101) || sub.ContainsAt(webRepo, t0.Add(time.Hour), 202) {
+		t.Error("Subset did not enforce shared grant bounds")
+	}
 }
 
 func TestOnlyRepoGrantsRestrictsZoektCalls(t *testing.T) {

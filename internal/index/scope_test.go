@@ -109,6 +109,57 @@ func TestOnlyGrantsEmptyAndSkipsEmptyNames(t *testing.T) {
 	}
 }
 
+func TestScopeSubset(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2025, 6, 1, 12, 0, 0, 0, time.UTC)
+	const other = "github.com/example/other"
+
+	parent := index.OnlyGrants(
+		index.RepoGrant{Name: allowed, CreatedAt: t0, RepoID: 10},
+		index.RepoGrant{Name: other, CreatedAt: t0.Add(time.Hour), RepoID: 20},
+	)
+
+	sub := parent.Subset(allowed, forbidden)
+	if sub.Empty() || !sub.Contains(allowed) || sub.Contains(other) || sub.Contains(forbidden) {
+		t.Fatalf("Subset(%q, %q) membership mismatch", allowed, forbidden)
+	}
+	if !sub.ContainsAt(allowed, t0, 10) {
+		t.Error("Subset rejected valid artifact for permitted repo")
+	}
+	if sub.ContainsAt(allowed, t0.Add(-time.Second), 10) {
+		t.Error("Subset accepted stale artifact")
+	}
+	if sub.ContainsAt(allowed, t0, 99) {
+		t.Error("Subset accepted mismatched repo ID")
+	}
+	if sub.ContainsAt(other, t0.Add(time.Hour), 20) {
+		t.Error("Subset leaked unrequested repo from shared grant map")
+	}
+
+	if !parent.Subset().Empty() {
+		t.Error("Subset() with no names should be empty")
+	}
+	if !parent.Subset(forbidden).Empty() {
+		t.Error("Subset of unpermitted repo should be empty")
+	}
+	if !(index.Scope{}).Subset(allowed).Empty() {
+		t.Error("Subset of empty scope should be empty")
+	}
+	allSub := index.All().Subset(allowed)
+	if !allSub.Contains(allowed) || allSub.Contains(other) || !allSub.ContainsAt(allowed, time.Time{}, 0) {
+		t.Error("All().Subset(allowed) did not narrow cleanly")
+	}
+
+	union := index.Union(
+		index.OnlyGrants(index.RepoGrant{Name: allowed, CreatedAt: t0.Add(time.Hour), RepoID: 99}),
+		index.OnlyGrants(index.RepoGrant{Name: allowed, CreatedAt: t0, RepoID: 10}, index.RepoGrant{Name: other, CreatedAt: t0, RepoID: 20}),
+	)
+	uSub := union.Subset(allowed)
+	if !uSub.ContainsAt(allowed, t0, 10) || uSub.ContainsAt(other, t0, 20) || uSub.ContainsAt(allowed, t0.Add(-time.Second), 10) {
+		t.Error("Union.Subset did not preserve per-set grant bounds")
+	}
+}
+
 func TestOnlyGrantsRestrictsZoektQueries(t *testing.T) {
 	t.Parallel()
 	t0 := time.Date(2025, 6, 1, 12, 0, 0, 0, time.UTC)

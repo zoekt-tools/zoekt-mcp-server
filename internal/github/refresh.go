@@ -177,7 +177,7 @@ func (r *Refresher) refreshOrg(ctx context.Context, org string) (orgGrants, erro
 		return og, nil
 	}
 
-	byUser := map[UserID][]tools.RepoGrant{}
+	byUser := map[UserID][]string{}
 	for _, repo := range repos {
 		type collaborator struct {
 			ghUser
@@ -191,13 +191,13 @@ func (r *Refresher) refreshOrg(ctx context.Context, org string) (orgGrants, erro
 		}
 		for _, c := range cs {
 			if c.Permissions.Pull {
-				byUser[c.ID] = append(byUser[c.ID], repo.grant)
+				byUser[c.ID] = append(byUser[c.ID], repo.grant.Name)
 			}
 		}
 	}
 	og.byUser = make(map[UserID]tools.Scope, len(byUser))
-	for u, grants := range byUser {
-		og.byUser[u] = tools.OnlyRepoGrants(grants...)
+	for u, names := range byUser {
+		og.byUser[u] = og.all.Subset(names...)
 	}
 	return og, nil
 }

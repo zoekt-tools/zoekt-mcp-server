@@ -116,6 +116,10 @@ func Union(scopes ...Scope) Scope {
 	return Scope{index.Union(s...)}
 }
 
+// Subset returns a Scope permitting only the named repositories already
+// permitted by s, sharing s's immutable grant metadata without copying it.
+func (s Scope) Subset(names ...string) Scope { return Scope{s.s.Subset(names...)} }
+
 // Empty reports whether the scope permits no repositories.
 func (s Scope) Empty() bool { return s.s.Empty() }
 
