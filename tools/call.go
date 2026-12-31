@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/zoekt-tools/zoekt-mcp-server/internal/githistory"
 	"github.com/zoekt-tools/zoekt-mcp-server/internal/index"
 	scipstore "github.com/zoekt-tools/zoekt-mcp-server/internal/scip"
 )
@@ -24,19 +26,24 @@ var catalog = []tool{
 	define(ListRepos, "List repositories", listReposDescription, listRepos),
 	defineSCIP(GoToDefinition, "Go to definition", goToDefinitionDescription, goToDefinition),
 	defineSCIP(FindReferences, "Find references", findReferencesDescription, findReferences),
+	defineHistory(ListRefs, "List Git refs", "List branches and tags in a repository.", listRefs),
+	defineHistory(CompareRevisions, "Compare Git revisions", "Show file diffs between two revisions, with pagination.", compareRevisions),
+	defineHistory(CommitSearch, "Search Git commits", "Search commit messages, authors, changed paths, and dates in named repositories.", commitSearch),
 }
 
 type tool struct {
-	name      Tool
-	def       *mcp.Tool
-	run       func(ctx context.Context, c call, args json.RawMessage) (reply, error)
-	needsSCIP bool
+	name         Tool
+	def          *mcp.Tool
+	run          func(ctx context.Context, c call, args json.RawMessage) (reply, error)
+	needsSCIP    bool
+	needsHistory bool
 }
 
 type call struct {
-	index  index.View
-	scip   *scipstore.View
-	limits Limits
+	index   index.View
+	scip    *scipstore.View
+	history *githistory.View
+	limits  Limits
 }
 
 type reply struct {
@@ -103,6 +110,12 @@ func defineSCIP[In any](name Tool, title, description string, body func(context.
 	return t
 }
 
+func defineHistory[In any](name Tool, title, description string, body func(context.Context, call, In) (reply, error)) tool {
+	t := define(name, title, description, body)
+	t.needsHistory = true
+	return t
+}
+
 func decode[In any](resolved *jsonschema.Resolved, args json.RawMessage) (In, error) {
 	var in In
 	if len(args) == 0 || string(args) == "null" {
@@ -122,11 +135,12 @@ func decode[In any](resolved *jsonschema.Resolved, args json.RawMessage) (In, er
 }
 
 type env struct {
-	host   Host
-	logger *slog.Logger
-	limits Limits
-	index  *index.Client
-	scip   *scipstore.Store
+	host    Host
+	logger  *slog.Logger
+	limits  Limits
+	index   *index.Client
+	scip    *scipstore.Store
+	history *githistory.Store
 }
 
 // handler is for the raw Server.AddTool. mcp.AddTool answers schema-invalid
@@ -137,6 +151,14 @@ func (e *env) handler(t tool) mcp.ToolHandler {
 		start := time.Now()
 		rec := Record{CallID: newCallID(), Tool: t.name}
 		res := e.serve(ctx, t, req, &rec)
+		if t.needsHistory || (t.name == ReadFile && e.history != nil) {
+			for _, content := range res.Content {
+				if tc, ok := content.(*mcp.TextContent); ok && len(tc.Text) > e.limits.OutputBytes {
+					tc.Text = fitHistoryOutput(tc.Text, e.limits.OutputBytes)
+					rec.Facts.Truncated = true
+				}
+			}
+		}
 		rec.Duration = time.Since(start)
 		e.host.Audit(ctx, rec)
 		return res, nil
@@ -170,7 +192,11 @@ func (e *env) serve(ctx context.Context, t tool, req *mcp.CallToolRequest, rec *
 	if e.scip != nil {
 		sv = e.scip.View(access.Scope.s)
 	}
-	r, err := t.run(ctx, call{index: e.index.View(access.Scope.s), scip: sv, limits: e.limits}, req.Params.Arguments)
+	var hv *githistory.View
+	if e.history != nil {
+		hv = e.history.View(access.Scope.s)
+	}
+	r, err := t.run(ctx, call{index: e.index.View(access.Scope.s), scip: sv, history: hv, limits: e.limits}, req.Params.Arguments)
 	if err != nil {
 		if msg, ok := fixableMessage(err); ok {
 			rec.Outcome = ToolError
@@ -181,6 +207,18 @@ func (e *env) serve(ctx context.Context, t tool, req *mcp.CallToolRequest, rec *
 	rec.Outcome = OK
 	rec.Facts = r.facts
 	return textResult(r.text, false)
+}
+
+func fitHistoryOutput(text string, maxBytes int) string {
+	const suffix = "\n[output truncated]"
+	if maxBytes <= len(suffix) {
+		return suffix[1:min(len(suffix), maxBytes+1)]
+	}
+	n := maxBytes - len(suffix)
+	for n > 0 && !utf8.RuneStart(text[n]) {
+		n--
+	}
+	return text[:n] + suffix
 }
 
 // reasonBytes bounds a Policy's Reason like any other text the model reads

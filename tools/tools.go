@@ -2,8 +2,9 @@
 //
 // Register adds keyword_search, read_file, list_files and list_repos to any
 // *mcp.Server, and adds go_to_definition and find_references when Host.SCIP
-// is configured. The host keeps the transport and
-// authentication, and answers three questions for every call: who is calling
+// is configured. Host.GitHistory enables list_refs, compare_revisions, and
+// commit_search. The host keeps the transport and authentication, and answers
+// three questions for every call: who is calling
 // (Host.Identify), which repositories that caller may read (Host.Policy), and
 // where the call's audit record goes (Host.Audit).
 //
@@ -36,12 +37,15 @@ type Tool string
 
 // Tool identifiers appear in MCP requests, audit records, and configuration.
 const (
-	KeywordSearch  Tool = "keyword_search"
-	ReadFile       Tool = "read_file"
-	ListFiles      Tool = "list_files"
-	ListRepos      Tool = "list_repos"
-	GoToDefinition Tool = "go_to_definition"
-	FindReferences Tool = "find_references"
+	KeywordSearch    Tool = "keyword_search"
+	ReadFile         Tool = "read_file"
+	ListFiles        Tool = "list_files"
+	ListRepos        Tool = "list_repos"
+	GoToDefinition   Tool = "go_to_definition"
+	FindReferences   Tool = "find_references"
+	ListRefs         Tool = "list_refs"
+	CompareRevisions Tool = "compare_revisions"
+	CommitSearch     Tool = "commit_search"
 )
 
 // Tools returns every tool Register adds, in registration order.
@@ -190,6 +194,9 @@ type Host struct {
 	// Register adds go_to_definition and find_references, and list_repos
 	// appends SCIP status to each repository line.
 	SCIP *SCIP
+
+	// GitHistory enables the Git history tools and historical file reads.
+	GitHistory *GitHistory
 }
 
 // Register adds every tool to s. zoekt is a connection to zoekt-webserver's
@@ -212,6 +219,9 @@ func Register(s *mcp.Server, zoekt grpc.ClientConnInterface, h Host) error {
 	if h.SCIP != nil && h.SCIP.s == nil {
 		missing = append(missing, errors.New("tools: Host.SCIP is uninitialized"))
 	}
+	if h.GitHistory != nil && h.GitHistory.store == nil {
+		missing = append(missing, errors.New("tools: Host.GitHistory is uninitialized"))
+	}
 	limits, err := h.Limits.resolve()
 	if err != nil {
 		missing = append(missing, err)
@@ -231,8 +241,11 @@ func Register(s *mcp.Server, zoekt grpc.ClientConnInterface, h Host) error {
 	if h.SCIP != nil {
 		e.scip = h.SCIP.s
 	}
+	if h.GitHistory != nil {
+		e.history = h.GitHistory.store
+	}
 	for _, t := range catalog {
-		if t.needsSCIP && e.scip == nil {
+		if (t.needsSCIP && e.scip == nil) || (t.needsHistory && e.history == nil) {
 			continue
 		}
 		def := *t.def

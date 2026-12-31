@@ -1,0 +1,81 @@
+{
+  "annotations": {
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true
+  },
+  "description": "Search commit messages, authors, changed paths, and dates in named repositories.",
+  "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "after": {
+        "description": "Commit date after YYYY-MM-DD or an RFC3339 timestamp.",
+        "type": "string"
+      },
+      "authors": {
+        "description": "Match any supplied name or email substring.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "null",
+          "array"
+        ]
+      },
+      "before": {
+        "description": "Commit date before YYYY-MM-DD or an RFC3339 timestamp.",
+        "type": "string"
+      },
+      "count": {
+        "description": "Maximum commits to return. Default 50, maximum 100.",
+        "type": "integer"
+      },
+      "files": {
+        "description": "Literal repository-relative changed paths.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "null",
+          "array"
+        ]
+      },
+      "messageTerms": {
+        "description": "Literal terms that must all appear in the commit message.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "null",
+          "array"
+        ]
+      },
+      "repos": {
+        "description": "Repository names as listed by list_repos.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "null",
+          "array"
+        ]
+      },
+      "revisions": {
+        "description": "Branches, tags, commit hashes, or ref globs. Defaults to HEAD.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "null",
+          "array"
+        ]
+      }
+    },
+    "required": [
+      "repos"
+    ],
+    "type": "object"
+  },
+  "name": "commit_search",
+  "title": "Search Git commits"
+}

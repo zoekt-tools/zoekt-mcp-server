@@ -427,3 +427,17 @@ The server exposes no metrics endpoint. Monitor these responses and log messages
 - `github user token not revoked` means revocation failed. The server discards the token, but GitHub can still accept it until expiry.
 - `bearer token rejected` and `caller refused` identify token and domain refusals with predefined reasons. Requests without bearer tokens produce no authentication log.
 - `invalid token: issued to another OAuth client` indicates that the gateway uses an OAuth client different from `clientID`.
+
+### Git history
+
+Configure `gitHistory` to add `list_refs`, `compare_revisions`, and `commit_search`, and to let `read_file` use branches, tags, and commits.
+
+```yaml
+gitHistory:
+  path: /mnt/git-history
+  pollInterval: 1m
+```
+
+The path is a read-only snapshot directory with `CURRENT.json` and immutable bare repositories. The server needs Git on its PATH. Each tool uses the caller's repository grants, including the GitHub repository ID and creation-time bound. A directory without a published catalog can start and load it later.
+
+`list_refs` uses `count` for the maximum number of refs. `compare_revisions` compares the two trees and returns a cursor for the next page of changed files. `commit_search` takes up to 20 named repositories. Message terms all match, authors match by name or email substring, and file filters are literal repository-relative paths. Dates use UTC for date-only values or RFC3339 timestamps. Use `HEAD` or omit `revision` in `read_file` to read from Zoekt.

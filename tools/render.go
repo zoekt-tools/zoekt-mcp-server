@@ -203,8 +203,12 @@ func splitLines(content []byte) []string {
 
 func shortCommit(v string) string { return v[:min(len(v), 7)] }
 
-func renderDoc(doc index.Doc, lines []string, start, end int, l Limits) reply {
-	header := fmt.Sprintf("%s %s at HEAD %s, %s.", doc.Repo, doc.Path, shortCommit(doc.Version), plural(len(lines), "line", "lines"))
+func renderDoc(doc index.Doc, lines []string, start, end int, l Limits, historical bool) reply {
+	revision := "HEAD " + shortCommit(doc.Version)
+	if historical {
+		revision = doc.Version
+	}
+	header := fmt.Sprintf("%s %s at %s, %s.", doc.Repo, doc.Path, revision, plural(len(lines), "line", "lines"))
 	facts := Facts{Repos: []string{doc.Repo}}
 	if len(lines) == 0 {
 		return reply{text: header, facts: facts}

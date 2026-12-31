@@ -184,18 +184,27 @@ func TestEmptyScopeShowsTheReasonAndSendsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = scipStore.Close() })
+	history, err := tools.OpenGitHistoryDir(t.TempDir(), 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = history.Close() })
 	var access tools.Access
 	h := newHarness(t, zoekt, func(host *tools.Host) {
 		host.Policy = func(context.Context, tools.Caller, tools.Tool) (tools.Access, error) { return access, nil }
 		host.SCIP = scipStore
+		host.GitHistory = history
 	})
 	args := map[tools.Tool]map[string]any{
-		tools.KeywordSearch:  {"query": needle},
-		tools.ReadFile:       {"repo": "github.com/org/api", "path": "main.go"},
-		tools.ListFiles:      {"repo": "github.com/org/api"},
-		tools.ListRepos:      {"query": ""},
-		tools.GoToDefinition: {"repo": "github.com/org/api", "path": "main.go", "symbol": needle},
-		tools.FindReferences: {"repo": "github.com/org/api", "path": "main.go", "symbol": needle},
+		tools.KeywordSearch:    {"query": needle},
+		tools.ReadFile:         {"repo": "github.com/org/api", "path": "main.go"},
+		tools.ListFiles:        {"repo": "github.com/org/api"},
+		tools.ListRepos:        {"query": ""},
+		tools.GoToDefinition:   {"repo": "github.com/org/api", "path": "main.go", "symbol": needle},
+		tools.FindReferences:   {"repo": "github.com/org/api", "path": "main.go", "symbol": needle},
+		tools.ListRefs:         {"repo": "github.com/org/api"},
+		tools.CompareRevisions: {"repo": "github.com/org/api", "base": "main", "head": "topic"},
+		tools.CommitSearch:     {"repos": []string{"github.com/org/api"}},
 	}
 	const reason = "No GitHub account is linked to your email."
 	long := strings.Repeat("permissions are unavailable ", 100)

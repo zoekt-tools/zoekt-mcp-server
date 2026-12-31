@@ -1,0 +1,49 @@
+{
+  "annotations": {
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true
+  },
+  "description": "List branches and tags in a repository.",
+  "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "containsCommit": {
+        "description": "Only refs whose history contains this commit.",
+        "type": "string"
+      },
+      "count": {
+        "description": "Maximum refs to return. Default 50, maximum 100.",
+        "type": "integer"
+      },
+      "headsOnly": {
+        "description": "Return only branches.",
+        "type": "boolean"
+      },
+      "repo": {
+        "description": "Repository name as listed by list_repos.",
+        "type": "string"
+      },
+      "revisions": {
+        "description": "Branches, tags, or ref globs to match.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "null",
+          "array"
+        ]
+      },
+      "tagsOnly": {
+        "description": "Return only tags.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "repo"
+    ],
+    "type": "object"
+  },
+  "name": "list_refs",
+  "title": "List Git refs"
+}

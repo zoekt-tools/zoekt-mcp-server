@@ -51,9 +51,10 @@ type Server struct {
 	zoekt  *index.Client
 	logger *slog.Logger
 	// grants is nil unless authorization.repositories.github is set.
-	grants *github.Refresher
-	link   *link.Link
-	scip   *tools.SCIP
+	grants  *github.Refresher
+	link    *link.Link
+	scip    *tools.SCIP
+	history *tools.GitHistory
 }
 
 // New loads the credentials and identity data named in cfg and initializes
@@ -94,6 +95,12 @@ func New(ctx context.Context, cfg *config.Config, zoekt grpc.ClientConnInterface
 			return nil, err
 		}
 	}
+	if cfg.GitHistory != nil {
+		var err error
+		if s.history, err = tools.OpenGitHistoryDir(cfg.GitHistory.Path, cfg.GitHistory.PollInterval, logger); err != nil {
+			return nil, errors.Join(err, s.Close())
+		}
+	}
 	s.authn = authn.New(cfg.Authentication, publicURL, &http.Client{Timeout: providerTimeout}, logger)
 	s.mcp = mcp.NewServer(&mcp.Implementation{Name: "zoekt-mcp-server", Version: cli.Version()}, &mcp.ServerOptions{Logger: logger})
 	err := tools.Register(s.mcp, zoekt, tools.Host{
@@ -102,9 +109,10 @@ func New(ctx context.Context, cfg *config.Config, zoekt grpc.ClientConnInterface
 		Audit: func(ctx context.Context, r tools.Record) {
 			audit.LogAttrs(ctx, slog.LevelInfo, "tool call", r.LogAttrs()...)
 		},
-		Logger:  logger,
-		Plugins: plugins,
-		SCIP:    s.scip,
+		Logger:     logger,
+		Plugins:    plugins,
+		SCIP:       s.scip,
+		GitHistory: s.history,
 	})
 	if err != nil {
 		return nil, errors.Join(err, s.Close())
@@ -130,10 +138,14 @@ func openSCIP(ctx context.Context, cfg *config.SCIP, logger *slog.Logger) (*tool
 
 // Close releases resources held by the server, such as an open SCIP store.
 func (s *Server) Close() error {
+	var errs []error
 	if s.scip != nil {
-		return s.scip.Close()
+		errs = append(errs, s.scip.Close())
 	}
-	return nil
+	if s.history != nil {
+		errs = append(errs, s.history.Close())
+	}
+	return errors.Join(errs...)
 }
 
 func (s *Server) github(ctx context.Context, g *config.GitHub, publicURL string) (*access.GitHub, error) {
@@ -234,6 +246,9 @@ func (s *Server) Run(ctx context.Context) (retErr error) {
 	}
 	if s.scip != nil {
 		bg.Go(func() { s.scip.Run(ctx) })
+	}
+	if s.history != nil {
+		bg.Go(func() { s.history.Run(ctx) })
 	}
 	h := s.cfg.Listen.HTTP
 	if h == nil {

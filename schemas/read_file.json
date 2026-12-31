@@ -4,7 +4,7 @@
     "openWorldHint": false,
     "readOnlyHint": true
   },
-  "description": "Read a file from a repository's indexed HEAD. Each line starts with its number from 1, as in \"12: func main() {\".\nA long file comes in parts: the result says which lines it shows and the startLine of the next part.",
+  "description": "Read a file from a repository. Each line starts with its number from 1, as in \"12: func main() {\".\nA long file comes in parts: the result says which lines it shows and the startLine of the next part.",
   "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -21,7 +21,7 @@
         "type": "string"
       },
       "revision": {
-        "description": "HEAD, the default branch or the indexed commit, as list_repos shows them. The index holds no other revision. Omit for HEAD.",
+        "description": "Branch, tag, or commit hash when Git history is configured. Omit for indexed HEAD.",
         "type": "string"
       },
       "startLine": {

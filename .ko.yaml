@@ -1,4 +1,4 @@
-defaultBaseImage: gcr.io/distroless/static-debian12:nonroot
+defaultBaseImage: cgr.dev/chainguard/git:latest@sha256:8a06c2f0673816ac3985a79b3c0a39517d155f3e0c78cab03357e08145ec32c2
 builds:
   - id: zoekt-mcp-server
     main: ./cmd/zoekt-mcp-server

@@ -29,8 +29,14 @@ func TestSchemas(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = scipStore.Close() })
+	history, err := tools.OpenGitHistoryDir(t.TempDir(), 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = history.Close() })
 	h := newHarness(t, &fakezoekt.Server{}, func(host *tools.Host) {
 		host.SCIP = scipStore
+		host.GitHistory = history
 	})
 	res, err := h.session.ListTools(t.Context(), nil)
 	if err != nil {
