@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -32,6 +33,15 @@ func (c *Config) validate() error {
 		add("zoekt.address: required")
 	} else if !hostPort(c.Zoekt.Address) {
 		add("zoekt.address: must be host:port")
+	}
+
+	if h := c.GitHistory; h != nil {
+		if h.Path == "" {
+			add("gitHistory.path: required")
+		}
+		if h.PollInterval <= 0 || h.PollInterval > 5*time.Minute {
+			add("gitHistory.pollInterval: must be positive and at most 5m")
+		}
 	}
 
 	if c.SCIP != nil {

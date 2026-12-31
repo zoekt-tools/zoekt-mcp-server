@@ -135,6 +135,9 @@ func TestSCIPConditionalRegistrationAndLimits(t *testing.T) {
 		tools.ListRepos,
 		tools.GoToDefinition,
 		tools.FindReferences,
+		tools.ListRefs,
+		tools.CompareRevisions,
+		tools.CommitSearch,
 	}
 	if !slices.Equal(tools.Tools(), wantToolsOrder) {
 		t.Fatalf("Tools() = %v, want %v", tools.Tools(), wantToolsOrder)

@@ -25,10 +25,17 @@ type Config struct {
 	Version        int            `yaml:"version"`
 	Zoekt          Zoekt          `yaml:"zoekt"`
 	SCIP           *SCIP          `yaml:"scip"`
+	GitHistory     *GitHistory    `yaml:"gitHistory"`
 	Listen         Listen         `yaml:"listen"`
 	Authentication Authentication `yaml:"authentication"`
 	Authorization  Authorization  `yaml:"authorization"`
 	Plugins        []Plugin       `yaml:"plugins"`
+}
+
+// GitHistory configures the optional read-only bare Git snapshot store.
+type GitHistory struct {
+	Path         string        `yaml:"path"`
+	PollInterval time.Duration `yaml:"pollInterval"`
 }
 
 // SCIP configures the optional pre-compiled SCIP SQLite query store.
@@ -272,6 +279,9 @@ func Parse(b []byte) (*Config, error) {
 }
 
 func (c *Config) applyDefaults() {
+	if history := c.GitHistory; history != nil {
+		setDefault(&history.PollInterval, time.Minute)
+	}
 	if sc := c.SCIP; sc != nil {
 		setDefault(&sc.CacheBytes, DefaultSCIPCacheBytes)
 		if sc.Source.Dir != nil {

@@ -1,0 +1,81 @@
+{
+  "annotations": {
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true
+  },
+  "description": "Search commits in the repositories you name. Filter by message, author, changed path, or date.",
+  "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "after": {
+        "description": "Include commits dated after this value. Use YYYY-MM-DD or an RFC3339 timestamp.",
+        "type": "string"
+      },
+      "authors": {
+        "description": "Match any of these substrings in the author's name or email address.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "null",
+          "array"
+        ]
+      },
+      "before": {
+        "description": "Include commits dated before this value. Use YYYY-MM-DD or an RFC3339 timestamp.",
+        "type": "string"
+      },
+      "count": {
+        "description": "Limit the result to this many commits. The default is 50 and the maximum is 100.",
+        "type": "integer"
+      },
+      "files": {
+        "description": "Filter commits by changed paths. Use literal paths relative to the repository root.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "null",
+          "array"
+        ]
+      },
+      "messageTerms": {
+        "description": "Match commits whose messages contain every term as literal text.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "null",
+          "array"
+        ]
+      },
+      "repos": {
+        "description": "Use repository names from list_repos.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "null",
+          "array"
+        ]
+      },
+      "revisions": {
+        "description": "Use branch names, tag names, commit hashes, or ref globs. The default is HEAD.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "null",
+          "array"
+        ]
+      }
+    },
+    "required": [
+      "repos"
+    ],
+    "type": "object"
+  },
+  "name": "commit_search",
+  "title": "Search Git commits"
+}

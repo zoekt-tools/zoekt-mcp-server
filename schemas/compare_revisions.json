@@ -1,0 +1,41 @@
+{
+  "annotations": {
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true
+  },
+  "description": "Show file diffs between two revisions. Use after to request the next page.",
+  "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "after": {
+        "description": "Use the cursor from the previous page.",
+        "type": "string"
+      },
+      "base": {
+        "description": "Set the base revision to a branch, tag, or commit hash.",
+        "type": "string"
+      },
+      "first": {
+        "description": "Limit the result to this many file diffs. The default is 50 and the maximum is 100.",
+        "type": "integer"
+      },
+      "head": {
+        "description": "Set the head revision to a branch, tag, or commit hash.",
+        "type": "string"
+      },
+      "repo": {
+        "description": "Use a repository name from list_repos.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "repo",
+      "base",
+      "head"
+    ],
+    "type": "object"
+  },
+  "name": "compare_revisions",
+  "title": "Compare Git revisions"
+}
