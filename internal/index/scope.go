@@ -14,6 +14,16 @@ type RepoGrant struct {
 	RepoID    int64
 }
 
+func (g RepoGrant) permits(indexedAt time.Time, repoID int64) bool {
+	if g.RepoID != 0 && repoID != 0 && g.RepoID != repoID {
+		return false
+	}
+	if !g.CreatedAt.IsZero() && (indexedAt.IsZero() || indexedAt.Before(g.CreatedAt)) {
+		return false
+	}
+	return true
+}
+
 type repoSet struct {
 	names  map[string]bool
 	grants map[string]RepoGrant
@@ -30,29 +40,44 @@ type Scope struct {
 // All permits every indexed repository.
 func All() Scope { return Scope{all: true} }
 
-// Only permits the exact repository names supplied.
+// Only permits the exact repository names supplied. Empty names are skipped.
 func Only(names ...string) Scope {
 	if len(names) == 0 {
 		return Scope{}
 	}
 	repos := make(map[string]bool, len(names))
 	for _, n := range names {
+		if n == "" {
+			continue
+		}
 		repos[n] = true
+	}
+	if len(repos) == 0 {
+		return Scope{}
 	}
 	return Scope{sets: []repoSet{{names: repos}}}
 }
 
 // OnlyGrants permits the supplied repositories along with their optional
 // creation-time and repository-ID bounds. Grants with an empty Name are
-// skipped.
+// skipped. Multiple grants for the same Name are all preserved with union
+// semantics.
 func OnlyGrants(grants ...RepoGrant) Scope {
 	if len(grants) == 0 {
 		return Scope{}
 	}
 	names := make(map[string]bool, len(grants))
 	byName := make(map[string]RepoGrant, len(grants))
+	var overflow []repoSet
 	for _, g := range grants {
 		if g.Name == "" {
+			continue
+		}
+		if _, exists := byName[g.Name]; exists {
+			overflow = append(overflow, repoSet{
+				names:  map[string]bool{g.Name: true},
+				grants: map[string]RepoGrant{g.Name: g},
+			})
 			continue
 		}
 		names[g.Name] = true
@@ -61,19 +86,32 @@ func OnlyGrants(grants ...RepoGrant) Scope {
 	if len(names) == 0 {
 		return Scope{}
 	}
-	return Scope{sets: []repoSet{{names: names, grants: byName}}}
+	if len(overflow) == 0 {
+		return Scope{sets: []repoSet{{names: names, grants: byName}}}
+	}
+	sets := make([]repoSet, 0, len(overflow)+1)
+	sets = append(sets, repoSet{names: names, grants: byName})
+	sets = append(sets, overflow...)
+	return Scope{sets: sets}
 }
 
 // Union combines scopes while sharing their immutable repository sets.
 func Union(scopes ...Scope) Scope {
-	var u Scope
+	total := 0
 	for _, s := range scopes {
 		if s.all {
 			return All()
 		}
-		u.sets = append(u.sets, s.sets...)
+		total += len(s.sets)
 	}
-	return u
+	if total == 0 {
+		return Scope{}
+	}
+	sets := make([]repoSet, 0, total)
+	for _, s := range scopes {
+		sets = append(sets, s.sets...)
+	}
+	return Scope{sets: sets}
 }
 
 // Subset returns a Scope permitting only the named repositories already
@@ -136,20 +174,10 @@ func (s Scope) ContainsAt(repo string, indexedAt time.Time, repoID int64) bool {
 		if !set.names[repo] {
 			continue
 		}
-		if set.grants == nil {
-			return true
-		}
 		g, ok := set.grants[repo]
-		if !ok {
+		if !ok || g.permits(indexedAt, repoID) {
 			return true
 		}
-		if g.RepoID != 0 && repoID != 0 && g.RepoID != repoID {
-			continue
-		}
-		if !g.CreatedAt.IsZero() && (indexedAt.IsZero() || indexedAt.Before(g.CreatedAt)) {
-			continue
-		}
-		return true
 	}
 	return false
 }

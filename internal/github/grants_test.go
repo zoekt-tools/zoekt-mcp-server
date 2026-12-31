@@ -579,40 +579,41 @@ func TestRefreshPropagatesRepoGrantBounds(t *testing.T) {
 
 			now := s.clock.Now()
 			cases := []struct {
-				label   string
+				name    string
 				user    github.UserID
 				repo    string
 				created time.Time
 				repoID  int64
 			}{
-				{label: "everyMember org api (bob)", user: bob, repo: apiRepo, created: apiCreated, repoID: apiID},
-				{label: "everyMember org web (bob)", user: bob, repo: webRepo, created: webCreated, repoID: webID},
-				{label: "per-collaborator org secret (alice)", user: alice, repo: privateRepo, created: privateCreated, repoID: privateID},
-				{label: "per-collaborator org ops (dave)", user: dave, repo: opsRepo, created: opsCreated, repoID: opsID},
+				{name: "every member org api", user: bob, repo: apiRepo, created: apiCreated, repoID: apiID},
+				{name: "every member org web", user: bob, repo: webRepo, created: webCreated, repoID: webID},
+				{name: "per collaborator org secret", user: alice, repo: privateRepo, created: privateCreated, repoID: privateID},
+				{name: "per collaborator org ops", user: dave, repo: opsRepo, created: opsCreated, repoID: opsID},
 			}
 			for _, c := range cases {
-				sc := s.r.Access(c.user, now).Scope
-				if !sc.ContainsAt(c.repo, c.created, c.repoID) {
-					t.Errorf("%s: exact created_at and matching id rejected", c.label)
-				}
-				if !sc.ContainsAt(c.repo, c.created.Add(time.Minute), c.repoID) {
-					t.Errorf("%s: newer indexedAt and matching id rejected", c.label)
-				}
-				if !sc.ContainsAt(c.repo, c.created, 0) {
-					t.Errorf("%s: zero artifact repoID with valid timestamp rejected", c.label)
-				}
-				if sc.ContainsAt(c.repo, c.created.Add(-time.Second), c.repoID) {
-					t.Errorf("%s: stale indexedAt accepted", c.label)
-				}
-				if sc.ContainsAt(c.repo, time.Time{}, c.repoID) {
-					t.Errorf("%s: zero indexedAt accepted", c.label)
-				}
-				if sc.ContainsAt(c.repo, c.created.Add(time.Hour), c.repoID+999) {
-					t.Errorf("%s: mismatched repoID accepted", c.label)
-				}
+				t.Run(c.name, func(t *testing.T) {
+					sc := s.r.Access(c.user, now).Scope
+					if !sc.ContainsAt(c.repo, c.created, c.repoID) {
+						t.Errorf("exact created_at and matching id rejected")
+					}
+					if !sc.ContainsAt(c.repo, c.created.Add(time.Minute), c.repoID) {
+						t.Errorf("newer indexed_at and matching id rejected")
+					}
+					if !sc.ContainsAt(c.repo, c.created, 0) {
+						t.Errorf("zero artifact repo id with valid timestamp rejected")
+					}
+					if sc.ContainsAt(c.repo, c.created.Add(-time.Second), c.repoID) {
+						t.Errorf("stale indexed_at accepted")
+					}
+					if sc.ContainsAt(c.repo, time.Time{}, c.repoID) {
+						t.Errorf("zero indexed_at accepted")
+					}
+					if sc.ContainsAt(c.repo, c.created.Add(time.Hour), c.repoID+999) {
+						t.Errorf("mismatched repo id accepted")
+					}
+				})
 			}
 
-			// Users without access still fail ContainsAt even with matching timestamp and ID.
 			if s.r.Access(bob, now).Scope.ContainsAt(privateRepo, privateCreated, privateID) {
 				t.Error("bob unexpectedly passed ContainsAt on privateRepo")
 			}

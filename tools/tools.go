@@ -85,12 +85,12 @@ type Scope struct{ s index.Scope }
 func AllRepos() Scope { return Scope{index.All()} }
 
 // OnlyRepos is the named repositories, matched exactly against Zoekt's
-// repository names, such as "github.com/org/name".
+// repository names, such as "github.com/org/name". Empty names are skipped.
 func OnlyRepos(names ...string) Scope { return Scope{index.Only(names...)} }
 
 // OnlyRepoGrants is the supplied repositories, matched exactly against Zoekt's
 // repository names, with optional creation-time and repository-ID bounds for
-// Scope.ContainsAt.
+// Scope.ContainsAt. Grants with an empty Name are skipped.
 func OnlyRepoGrants(grants ...RepoGrant) Scope {
 	if len(grants) == 0 {
 		return Scope{}

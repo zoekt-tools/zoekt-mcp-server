@@ -107,6 +107,9 @@ func TestOnlyRepoGrantsRestrictsZoektCalls(t *testing.T) {
 		t.Fatalf("got %q, want match %q", text, needle)
 	}
 	searches := zoekt.Searches()
+	if len(searches) != 1 {
+		t.Fatalf("got %d searches, want 1", len(searches))
+	}
 	and, ok := searches[0].Query.(*query.And)
 	if !ok {
 		t.Fatalf("Zoekt received %s, want scope ANDed at root", searches[0].Query)

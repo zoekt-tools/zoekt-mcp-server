@@ -6,6 +6,7 @@
 package githubtest
 
 import (
+	"cmp"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -327,10 +328,7 @@ func (s *Server) repos(org string) []map[string]any {
 	o := s.orgs[strings.ToLower(org)]
 	out := make([]map[string]any, len(o.Repos))
 	for i, repo := range o.Repos {
-		id := repo.ID
-		if id == 0 {
-			id = int64(i + 1)
-		}
+		id := cmp.Or(repo.ID, int64(i+1))
 		out[i] = map[string]any{
 			"id":         id,
 			"name":       repo.Name,

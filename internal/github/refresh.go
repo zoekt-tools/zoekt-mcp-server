@@ -237,7 +237,7 @@ func (r *Refresher) readable(ctx context.Context, org, auth string) ([]readableR
 	if err != nil {
 		return nil, err
 	}
-	var repos []readableRepo
+	repos := make([]readableRepo, 0, min(len(indexed), len(onGitHub)))
 	for _, ir := range indexed {
 		if len(ir.Name) <= len(prefix) || !strings.EqualFold(ir.Name[:len(prefix)], prefix) || strings.Contains(ir.Name[len(prefix):], "/") {
 			continue
