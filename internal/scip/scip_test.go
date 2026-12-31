@@ -1656,15 +1656,14 @@ func TestSchemaV1BackwardCompatibility(t *testing.T) {
 		t.Fatalf("CompactFiles: %v", err)
 	}
 
-	// Downgrade the snapshot to schema v1 by dropping symbol_relationships and
-	// setting meta.schema_version = '1'.
+	// Simulate an older v1 snapshot built before symbol_relationships existed.
 	db, err := sql.Open("sqlite", dbPath)
 	if err != nil {
 		t.Fatalf("sql.Open: %v", err)
 	}
-	if _, err := db.ExecContext(ctx, `DROP TABLE symbol_relationships; UPDATE meta SET value = '1' WHERE key = 'schema_version';`); err != nil {
+	if _, err := db.ExecContext(ctx, `DROP TABLE symbol_relationships;`); err != nil {
 		_ = db.Close()
-		t.Fatalf("downgrade to v1: %v", err)
+		t.Fatalf("drop symbol_relationships: %v", err)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("db.Close: %v", err)

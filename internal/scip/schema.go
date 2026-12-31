@@ -10,7 +10,7 @@ import (
 const (
 	// SchemaVersion is the SQLite schema version written to meta['schema_version']
 	// and CURRENT.json.
-	SchemaVersion = "2"
+	SchemaVersion = "1"
 
 	maxDecompressedBytes = 512 << 20
 	maxManifestBytes     = 1 << 20

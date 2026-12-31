@@ -59,10 +59,6 @@ type snapshot struct {
 	closeErr         error
 }
 
-func isSupportedSchemaVersion(v string) bool {
-	return v == "1" || v == SchemaVersion
-}
-
 func (s *snapshot) release() {
 	if s.refs.Add(-1) == 0 && s.isClosed.Load() {
 		if err := s.closeDB(); err != nil {
@@ -231,7 +227,7 @@ func (s *Store) reload(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if !isSupportedSchemaVersion(manifest.SchemaVersion) {
+	if manifest.SchemaVersion != SchemaVersion {
 		return fmt.Errorf("scip: unsupported CURRENT.json schema_version %q", manifest.SchemaVersion)
 	}
 	if manifest.SnapshotID == "" {
@@ -332,8 +328,13 @@ func openSnapshot(ctx context.Context, sqlitePath, expectedSnapshotID string, ca
 	if err := db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = 'schema_version'`).Scan(&schemaVer); err != nil {
 		return nil, fmt.Errorf("scip: read schema_version: %w", err)
 	}
-	if !isSupportedSchemaVersion(schemaVer) {
+	if schemaVer != SchemaVersion {
 		return nil, fmt.Errorf("scip: unsupported schema_version %q (want %q)", schemaVer, SchemaVersion)
+	}
+
+	hasRelationships, err := hasTable(ctx, db, "symbol_relationships")
+	if err != nil {
+		return nil, err
 	}
 
 	snapID := expectedSnapshotID
@@ -356,8 +357,23 @@ func openSnapshot(ctx context.Context, sqlitePath, expectedSnapshotID string, ca
 		logger:           logger,
 		repos:            repos,
 		byID:             byID,
-		hasRelationships: schemaVer == SchemaVersion,
+		hasRelationships: hasRelationships,
 	}, nil
+}
+
+func hasTable(ctx context.Context, db *sql.DB, name string) (bool, error) {
+	var found int
+	err := db.QueryRowContext(ctx,
+		`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`,
+		name,
+	).Scan(&found)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("scip: check table %s: %w", name, err)
+	}
+	return true, nil
 }
 
 func loadRepos(ctx context.Context, db *sql.DB) (map[string]RepoInfo, map[int64]RepoInfo, error) {
