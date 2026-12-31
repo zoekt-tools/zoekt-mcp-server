@@ -208,25 +208,36 @@ func TestSCIPSchemaRejectsExtraFields(t *testing.T) {
 
 	for _, extra := range []string{"line", "column", "offset"} {
 		for _, tool := range []tools.Tool{tools.GoToDefinition, tools.FindReferences} {
-			args := map[string]any{
-				"repo":   "github.com/org/app",
-				"path":   "main.go",
-				"symbol": "Run",
-				extra:    1,
-			}
-			text := h.call(t, tool, args, true)
-			if !strings.Contains(text, "invalid arguments") {
-				t.Errorf("%s with extra field %q: got %q, want invalid arguments", tool, extra, text)
-			}
+			t.Run(string(tool)+"_extra_"+extra, func(t *testing.T) {
+				t.Parallel()
+				args := map[string]any{
+					"repo":   "github.com/org/app",
+					"path":   "main.go",
+					"symbol": "Run",
+					extra:    1,
+				}
+				text := h.call(t, tool, args, true)
+				if !strings.Contains(text, "invalid arguments") {
+					t.Errorf("%s with extra field %q: got %q, want invalid arguments", tool, extra, text)
+				}
+			})
 		}
 	}
 
-	if text := h.call(t, tools.GoToDefinition, map[string]any{"repo": "r", "path": "p", "symbol": "s", "limit": 5}, true); !strings.Contains(text, "invalid arguments") {
-		t.Errorf("go_to_definition with limit: got %q, want invalid arguments", text)
-	}
-	if text := h.call(t, tools.FindReferences, map[string]any{"repo": "r", "path": "p", "symbol": "s", "limit": -1}, true); !strings.Contains(text, "limit must not be negative") {
-		t.Errorf("find_references with negative limit: got %q", text)
-	}
+	t.Run("go_to_definition_extra_limit", func(t *testing.T) {
+		t.Parallel()
+		args := map[string]any{"repo": "r", "path": "p", "symbol": "s", "limit": 5}
+		if text := h.call(t, tools.GoToDefinition, args, true); !strings.Contains(text, "invalid arguments") {
+			t.Errorf("go_to_definition with limit: got %q, want invalid arguments", text)
+		}
+	})
+	t.Run("find_references_negative_limit", func(t *testing.T) {
+		t.Parallel()
+		args := map[string]any{"repo": "r", "path": "p", "symbol": "s", "limit": -1}
+		if text := h.call(t, tools.FindReferences, args, true); !strings.Contains(text, "limit must not be negative") {
+			t.Errorf("find_references with negative limit: got %q", text)
+		}
+	})
 }
 
 func TestSCIPGoToDefinitionAndFindReferences(t *testing.T) {
@@ -441,6 +452,7 @@ func TestSCIPGoToDefinitionAndFindReferences(t *testing.T) {
 	})
 
 	t.Run("cross-repo go_to_definition with version fallback", func(t *testing.T) {
+		t.Parallel()
 		got := h.call(t, tools.GoToDefinition, map[string]any{
 			"repo":   appRepo,
 			"path":   "/cmd/main.go",
@@ -458,7 +470,8 @@ func TestSCIPGoToDefinitionAndFindReferences(t *testing.T) {
 		}
 	})
 
-	t.Run("local symbol isolated per file including UTF-16 positions", func(t *testing.T) {
+	t.Run("local symbol isolated per file including utf-16 positions", func(t *testing.T) {
+		t.Parallel()
 		gotLib := h.call(t, tools.GoToDefinition, map[string]any{
 			"repo":   libRepo,
 			"path":   "pkg/client.go",
@@ -488,6 +501,7 @@ func TestSCIPGoToDefinitionAndFindReferences(t *testing.T) {
 	})
 
 	t.Run("multiple distinct symbols matching same name grouped without error", func(t *testing.T) {
+		t.Parallel()
 		got := h.call(t, tools.GoToDefinition, map[string]any{
 			"repo":   appRepo,
 			"path":   "cmd/main.go",
@@ -507,6 +521,7 @@ func TestSCIPGoToDefinitionAndFindReferences(t *testing.T) {
 	})
 
 	t.Run("external vs out-of-scope private repo indistinguishable", func(t *testing.T) {
+		t.Parallel()
 		gotExt := h.call(t, tools.GoToDefinition, map[string]any{
 			"repo":   appRepo,
 			"path":   "cmd/main.go",
@@ -546,6 +561,7 @@ func TestSCIPGoToDefinitionAndFindReferences(t *testing.T) {
 	})
 
 	t.Run("cross-repo find_references annotates version mismatch and hides secret repo", func(t *testing.T) {
+		t.Parallel()
 		got := h.call(t, tools.FindReferences, map[string]any{
 			"repo":   libRepo,
 			"path":   "pkg/client.go",
@@ -562,7 +578,8 @@ func TestSCIPGoToDefinitionAndFindReferences(t *testing.T) {
 		}
 	})
 
-	t.Run("ctags fallback when repo has no SCIP index", func(t *testing.T) {
+	t.Run("ctags fallback when repo has no scip index", func(t *testing.T) {
+		t.Parallel()
 		gotDef := h.call(t, tools.GoToDefinition, map[string]any{
 			"repo":   noSCIPRepo,
 			"path":   "legacy.go",
@@ -583,6 +600,7 @@ func TestSCIPGoToDefinitionAndFindReferences(t *testing.T) {
 	})
 
 	t.Run("missing file and missing symbol messages", func(t *testing.T) {
+		t.Parallel()
 		gotMissingFile := h.call(t, tools.GoToDefinition, map[string]any{
 			"repo":   libRepo,
 			"path":   "does/not/exist.go",
@@ -603,7 +621,8 @@ func TestSCIPGoToDefinitionAndFindReferences(t *testing.T) {
 		}
 	})
 
-	t.Run("list_repos appends SCIP status tags", func(t *testing.T) {
+	t.Run("list_repos appends scip status tags", func(t *testing.T) {
+		t.Parallel()
 		got := h.call(t, tools.ListRepos, map[string]any{"query": ""}, false)
 		for _, want := range []string{
 			libRepo + "  HEAD@aaaaaaa",
@@ -820,4 +839,191 @@ func TestSCIPAuditDoesNotLeakSensitiveFields(t *testing.T) {
 	if len(recs) != 2 || recs[0].Facts.Results != 1 || !slices.Equal(recs[0].Facts.Repos, []string{repo}) || recs[1].Facts.Results != 1 {
 		t.Errorf("unexpected audit records: %+v", recs)
 	}
+}
+
+func TestSCIPSnippetFilesLimitAndMissingFile(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+
+	const (
+		repo   = "github.com/org/snips"
+		commit = "5555555555555555555555555555555555555555"
+		symHit = "scip-go gomod github.com/org/snips v1.0.0 pkg/Do()."
+	)
+
+	defContent := "package pkg\nfunc Do() {}\n"
+	callerAContent := "package pkg\nfunc a() { Do() }\n"
+
+	idx := &scippb.Index{
+		Documents: []*scippb.Document{
+			{
+				RelativePath: "def.go",
+				Language:     "Go",
+				Occurrences:  []*scippb.Occurrence{makeOcc(1, 5, 7, symHit, scippb.SymbolRole_Definition)},
+			},
+			{
+				RelativePath: "a_missing.go",
+				Language:     "Go",
+				Occurrences:  []*scippb.Occurrence{makeOcc(1, 11, 13, symHit, scippb.SymbolRole_ReadAccess)},
+			},
+			{
+				RelativePath: "b_present.go",
+				Language:     "Go",
+				Occurrences:  []*scippb.Occurrence{makeOcc(1, 11, 13, symHit, scippb.SymbolRole_ReadAccess)},
+			},
+			{
+				RelativePath: "c_omitted.go",
+				Language:     "Go",
+				Occurrences:  []*scippb.Occurrence{makeOcc(1, 11, 13, symHit, scippb.SymbolRole_ReadAccess)},
+			},
+		},
+	}
+	scipStore := buildTestSCIP(t, []scip.RepoInput{{
+		Name:      repo,
+		CommitSHA: commit,
+		IndexedAt: time.Now().UTC(),
+		SCIPPaths: []string{writeSCIPIndexFile(t, tmp, "snips.scip", idx)},
+	}})
+
+	zoektSrv := makeZoektCorpus(
+		[]fakeFile{
+			{repo: repo, path: "def.go", version: commit, content: defContent},
+			{repo: repo, path: "b_present.go", version: commit, content: callerAContent},
+			{repo: repo, path: "c_omitted.go", version: commit, content: callerAContent},
+		},
+		[]*zoekt.RepoListEntry{{
+			Repository: zoekt.Repository{
+				Name:     repo,
+				Branches: []zoekt.RepositoryBranch{{Name: "HEAD", Version: commit}},
+			},
+		}},
+		nil,
+	)
+
+	h := newHarness(t, zoektSrv, func(host *tools.Host) {
+		host.SCIP = scipStore
+		host.Limits = tools.Limits{SnippetFiles: 2}
+	})
+
+	got := h.call(t, tools.FindReferences, map[string]any{
+		"repo":   repo,
+		"path":   "def.go",
+		"symbol": "Do",
+	}, false)
+
+	for _, want := range []string{
+		"3 references for Do.",
+		"file not found in Zoekt HEAD; SCIP index at 5555555; source snippet omitted",
+		"2: func a() { Do() }",
+		"2:12",
+		"Source snippets were omitted after 2 unique files.",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("find_references = %q, missing %q", got, want)
+		}
+	}
+}
+
+func TestSCIPMultiSymbolTruncation(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+
+	const (
+		repo   = "github.com/org/multi"
+		commit = "6666666666666666666666666666666666666666"
+		symA   = "scip-go gomod github.com/org/multi v1.0.0 pkg/A#Run()."
+		symB   = "scip-go gomod github.com/org/multi v1.0.0 pkg/B#Run()."
+		symC   = "scip-go gomod github.com/org/multi v1.0.0 pkg/C#Run()."
+	)
+
+	content := strings.Join([]string{
+		"package pkg",
+		"func (A) Run() {}",
+		"func (B) Run() {}",
+		"func (C) Run() {}",
+		"func call(a A, b B, c C) {",
+		"\ta.Run()",
+		"\ta.Run()",
+		"\tb.Run()",
+		"\tc.Run()",
+		"}",
+		"",
+	}, "\n")
+
+	idx := &scippb.Index{
+		Documents: []*scippb.Document{{
+			RelativePath: "multi.go",
+			Language:     "Go",
+			Occurrences: []*scippb.Occurrence{
+				makeOcc(1, 9, 12, symA, scippb.SymbolRole_Definition),
+				makeOcc(2, 9, 12, symB, scippb.SymbolRole_Definition),
+				makeOcc(3, 9, 12, symC, scippb.SymbolRole_Definition),
+				makeOcc(5, 3, 6, symA, scippb.SymbolRole_ReadAccess),
+				makeOcc(6, 3, 6, symA, scippb.SymbolRole_ReadAccess),
+				makeOcc(7, 3, 6, symB, scippb.SymbolRole_ReadAccess),
+				makeOcc(8, 3, 6, symC, scippb.SymbolRole_ReadAccess),
+			},
+		}},
+	}
+	scipStore := buildTestSCIP(t, []scip.RepoInput{{
+		Name:      repo,
+		CommitSHA: commit,
+		IndexedAt: time.Now().UTC(),
+		SCIPPaths: []string{writeSCIPIndexFile(t, tmp, "multi.scip", idx)},
+	}})
+
+	zoektSrv := makeZoektCorpus(
+		[]fakeFile{{repo: repo, path: "multi.go", version: commit, content: content}},
+		[]*zoekt.RepoListEntry{{
+			Repository: zoekt.Repository{
+				Name:     repo,
+				Branches: []zoekt.RepositoryBranch{{Name: "HEAD", Version: commit}},
+			},
+		}},
+		nil,
+	)
+
+	h := newHarness(t, zoektSrv, func(host *tools.Host) {
+		host.SCIP = scipStore
+		host.Limits = tools.Limits{Definitions: 1}
+	})
+
+	t.Run("go_to_definition stops after limit across multiple symbols", func(t *testing.T) {
+		got := h.call(t, tools.GoToDefinition, map[string]any{
+			"repo":   repo,
+			"path":   "multi.go",
+			"symbol": "Run",
+		}, false)
+		for _, want := range []string{
+			"1 definition for Run.",
+			"Showing at most 1 definitions; more exist.",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("go_to_definition = %q, missing %q", got, want)
+			}
+		}
+		if !h.last(t, 0).Facts.Truncated {
+			t.Error("expected Facts.Truncated=true for truncated multi-symbol go_to_definition")
+		}
+	})
+
+	t.Run("find_references breaks early once already truncated", func(t *testing.T) {
+		got := h.call(t, tools.FindReferences, map[string]any{
+			"repo":   repo,
+			"path":   "multi.go",
+			"symbol": "Run",
+			"limit":  1,
+		}, false)
+		for _, want := range []string{
+			"1 reference for Run.",
+			"Showing at most 1 references; more exist.",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("find_references = %q, missing %q", got, want)
+			}
+		}
+		if !h.last(t, 1).Facts.Truncated {
+			t.Error("expected Facts.Truncated=true for truncated multi-symbol find_references")
+		}
+	})
 }

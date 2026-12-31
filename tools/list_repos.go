@@ -28,10 +28,10 @@ func listRepos(ctx context.Context, c call, in listReposIn) (reply, error) {
 	if err != nil {
 		return reply{}, err
 	}
-	var scipRepos map[string]scipstore.RepoInfo
-	scipEnabled := c.scip != nil
-	if scipEnabled {
-		scipRepos, err = c.scip.Repos(ctx)
+	var scipStatus scipRepoStatus
+	if c.scip != nil {
+		scipStatus.isEnabled = true
+		scipStatus.repos, err = c.scip.Repos(ctx)
 		if err != nil && !errors.Is(err, scipstore.ErrUnavailable) {
 			return reply{}, err
 		}
@@ -40,5 +40,11 @@ func listRepos(ctx context.Context, c call, in listReposIn) (reply, error) {
 	if in.Limit > 0 {
 		limit = min(in.Limit, c.limits.Entries)
 	}
-	return renderRepos(repos, scipEnabled, scipRepos, in.Query, limit, c.limits), nil
+	return renderRepos(repoRenderInput{
+		repos:  repos,
+		scip:   scipStatus,
+		match:  in.Query,
+		limit:  limit,
+		limits: c.limits,
+	}), nil
 }

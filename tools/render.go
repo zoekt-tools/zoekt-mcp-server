@@ -313,16 +313,29 @@ func renderDir(repo, prefix string, dirs, files []string, p index.Paths, l Limit
 	}
 }
 
-func renderRepos(repos []index.Repo, scipEnabled bool, scipRepos map[string]scipstore.RepoInfo, match string, limit int, l Limits) reply {
-	if len(repos) == 0 {
-		if match != "" {
-			return reply{text: fmt.Sprintf("No repositories contain %s.", echo(match))}
+type scipRepoStatus struct {
+	isEnabled bool
+	repos     map[string]scipstore.RepoInfo
+}
+
+type repoRenderInput struct {
+	repos  []index.Repo
+	scip   scipRepoStatus
+	match  string
+	limit  int
+	limits Limits
+}
+
+func renderRepos(in repoRenderInput) reply {
+	if len(in.repos) == 0 {
+		if in.match != "" {
+			return reply{text: fmt.Sprintf("No repositories contain %s.", echo(in.match))}
 		}
 		return reply{text: "No repositories."}
 	}
-	body := newBudget(l)
+	body := newBudget(in.limits)
 	var shown []string
-	for _, r := range repos[:min(len(repos), limit)] {
+	for _, r := range in.repos[:min(len(in.repos), in.limit)] {
 		branches := make([]string, len(r.Branches))
 		var headCommit string
 		for i, b := range r.Branches {
@@ -339,33 +352,33 @@ func renderRepos(repos []index.Repo, scipEnabled bool, scipRepos map[string]scip
 		if !r.HasSymbols {
 			line += "  no symbols"
 		}
-		if scipEnabled {
-			line += "  " + formatSCIPRepoStatus(scipRepos, r.Name, headCommit)
+		if in.scip.isEnabled {
+			line += "  " + in.scip.format(r.Name, headCommit)
 		}
 		if !body.add(line) {
 			break
 		}
 		shown = append(shown, r.Name)
 	}
-	header := plural(len(repos), "repository", "repositories") + "."
-	if match != "" {
-		header = fmt.Sprintf("%s %s.", plural(len(repos), "repository contains", "repositories contain"), echo(match))
+	header := plural(len(in.repos), "repository", "repositories") + "."
+	if in.match != "" {
+		header = fmt.Sprintf("%s %s.", plural(len(in.repos), "repository contains", "repositories contain"), echo(in.match))
 	}
 	var footer []string
-	if len(shown) < len(repos) {
-		footer = append(footer, fmt.Sprintf("Showing %d of %d. Raise limit, up to %d, or pass a longer query.", len(shown), len(repos), l.Entries))
+	if len(shown) < len(in.repos) {
+		footer = append(footer, fmt.Sprintf("Showing %d of %d. Raise limit, up to %d, or pass a longer query.", len(shown), len(in.repos), in.limits.Entries))
 	}
 	if body.full {
 		footer = append(footer, "The output limit was reached.")
 	}
 	return reply{
 		text:  join(header, body.b.String(), strings.Join(footer, "\n")),
-		facts: Facts{Results: len(shown), Repos: auditRepos(shown), Truncated: len(shown) < len(repos)},
+		facts: Facts{Results: len(shown), Repos: auditRepos(shown), Truncated: len(shown) < len(in.repos)},
 	}
 }
 
-func formatSCIPRepoStatus(scipRepos map[string]scipstore.RepoInfo, repoName, headCommit string) string {
-	sr, ok := scipRepos[repoName]
+func (s scipRepoStatus) format(repoName, headCommit string) string {
+	sr, ok := s.repos[repoName]
 	if !ok {
 		return "no scip"
 	}
@@ -373,7 +386,7 @@ func formatSCIPRepoStatus(scipRepos map[string]scipstore.RepoInfo, repoName, hea
 	if sr.CommitSHA != "" {
 		tag = "scip@" + shortCommit(sr.CommitSHA)
 	}
-	if headCommit != "" && sr.CommitSHA != "" && !strings.EqualFold(headCommit, sr.CommitSHA) {
+	if !commitsCompatible(headCommit, sr.CommitSHA) {
 		tag += " (behind HEAD)"
 	}
 	return tag

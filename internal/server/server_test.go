@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -833,6 +834,18 @@ plugins:
 	}
 }
 
+func textContent(t *testing.T, res *mcp.CallToolResult) string {
+	t.Helper()
+	if len(res.Content) == 0 {
+		t.Fatal("tool result has no content")
+	}
+	tc, ok := res.Content[0].(*mcp.TextContent)
+	if !ok {
+		t.Fatalf("tool result content[0] has type %T, want *mcp.TextContent", res.Content[0])
+	}
+	return tc.Text
+}
+
 func TestSCIPDirReadinessAndHotReload(t *testing.T) {
 	t.Parallel()
 	const (
@@ -942,7 +955,7 @@ authentication: {none: {}}
 	for _, tl := range listed.Tools {
 		toolNames = append(toolNames, tl.Name)
 	}
-	if !strings.Contains(strings.Join(toolNames, ","), "go_to_definition") || !strings.Contains(strings.Join(toolNames, ","), "find_references") {
+	if !slices.Contains(toolNames, "go_to_definition") || !slices.Contains(toolNames, "find_references") {
 		t.Fatalf("tools = %v, want go_to_definition and find_references", toolNames)
 	}
 
@@ -953,8 +966,8 @@ authentication: {none: {}}
 	if err != nil || res.IsError {
 		t.Fatalf("fallback go_to_definition: %v, %v", res, err)
 	}
-	if tc, _ := res.Content[0].(*mcp.TextContent); !strings.Contains(tc.Text, "Note: approximate result from Zoekt ctags") {
-		t.Errorf("before snapshot = %q, want ctags fallback note", tc.Text)
+	if text := textContent(t, res); !strings.Contains(text, "Note: approximate result from Zoekt ctags") {
+		t.Errorf("before snapshot = %q, want ctags fallback note", text)
 	}
 
 	stagingDir := filepath.Join(tmp, "staging")
@@ -1016,8 +1029,7 @@ authentication: {none: {}}
 		if err != nil || res.IsError {
 			t.Fatalf("hot-loaded go_to_definition: %v, %v", res, err)
 		}
-		tc, _ := res.Content[0].(*mcp.TextContent)
-		defText = tc.Text
+		defText = textContent(t, res)
 		if strings.Contains(defText, repo+" server.go:3:6") {
 			break
 		}
@@ -1034,7 +1046,7 @@ authentication: {none: {}}
 	if err != nil || res.IsError {
 		t.Fatalf("hot-loaded find_references: %v, %v", res, err)
 	}
-	if tc, _ := res.Content[0].(*mcp.TextContent); !strings.Contains(tc.Text, "1 reference for Serve.") || !strings.Contains(tc.Text, "5: func main() { Serve() }") {
-		t.Errorf("find_references = %q", tc.Text)
+	if text := textContent(t, res); !strings.Contains(text, "1 reference for Serve.") || !strings.Contains(text, "5: func main() { Serve() }") {
+		t.Errorf("find_references = %q", text)
 	}
 }

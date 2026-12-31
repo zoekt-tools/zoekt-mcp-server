@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/zoekt-tools/zoekt-mcp-server/internal/index"
@@ -22,10 +23,10 @@ type goToDefinitionIn struct {
 const maxDefSnippetLines = 20
 
 type defGroup struct {
-	rawSymbol       string
-	defs            []scipstore.Definition
-	versionFallback bool
-	externalDoc     *scipstore.SymbolDoc
+	rawSymbol          string
+	defs               []scipstore.Definition
+	hasVersionFallback bool
+	externalDoc        *scipstore.SymbolDoc
 }
 
 func goToDefinition(ctx context.Context, c call, in goToDefinitionIn) (reply, error) {
@@ -41,23 +42,31 @@ func goToDefinition(ctx context.Context, c call, in goToDefinitionIn) (reply, er
 	if err != nil {
 		return reply{}, err
 	}
-	if loaded.fallback {
+	if loaded.isFallback {
 		return goToDefinitionFallback(ctx, c, in)
 	}
 
-	matched := resolveSymbolsInDocument(loaded.scipDoc, loaded.zoektDoc, in.Symbol)
+	matched := resolveSymbolsInDocument(&loaded, in.Symbol)
 	if len(matched) == 0 {
-		return reply{text: fmt.Sprintf("No symbol %q found in %s:%s.", echo(in.Symbol), echo(in.Repo), echo(path))}, nil
+		return reply{
+			text: fmt.Sprintf("No symbol %q found in %s:%s.", echo(in.Symbol), echo(in.Repo), echo(path)),
+		}, nil
 	}
 
-	var groups []defGroup
-	totalDefs := 0
-	truncated := false
+	groups := make([]defGroup, 0, len(matched))
+	var totalDefs int
+	var truncated bool
 	for _, rawSym := range matched {
 		remaining := c.limits.Definitions - totalDefs
 		if remaining <= 0 {
+			if truncated {
+				break
+			}
 			res, err := c.scip.Definitions(ctx, in.Repo, path, rawSym, 1)
 			if err != nil {
+				if isSCIPFallbackErr(err) {
+					return goToDefinitionFallback(ctx, c, in)
+				}
 				return reply{}, err
 			}
 			if len(res.Definitions) > 0 {
@@ -68,6 +77,9 @@ func goToDefinition(ctx context.Context, c call, in goToDefinitionIn) (reply, er
 		}
 		res, err := c.scip.Definitions(ctx, in.Repo, path, rawSym, remaining+1)
 		if err != nil {
+			if isSCIPFallbackErr(err) {
+				return goToDefinitionFallback(ctx, c, in)
+			}
 			return reply{}, err
 		}
 		defs := res.Definitions
@@ -77,10 +89,10 @@ func goToDefinition(ctx context.Context, c call, in goToDefinitionIn) (reply, er
 		}
 		totalDefs += len(defs)
 		groups = append(groups, defGroup{
-			rawSymbol:       rawSym,
-			defs:            defs,
-			versionFallback: res.VersionFallback,
-			externalDoc:     res.ExternalDoc,
+			rawSymbol:          rawSym,
+			defs:               defs,
+			hasVersionFallback: res.VersionFallback,
+			externalDoc:        res.ExternalDoc,
 		})
 	}
 
@@ -88,7 +100,7 @@ func goToDefinition(ctx context.Context, c call, in goToDefinitionIn) (reply, er
 		return renderNoDefinition(in.Symbol, groups, c.limits), nil
 	}
 
-	var targets []snippetTarget
+	targets := make([]snippetTarget, 0, totalDefs)
 	for _, g := range groups {
 		for _, d := range g.defs {
 			targets = append(targets, snippetTarget{
@@ -98,12 +110,19 @@ func goToDefinition(ctx context.Context, c call, in goToDefinitionIn) (reply, er
 			})
 		}
 	}
-	snippets, omittedSnippets, err := fetchSnippetFiles(ctx, c, targets, loaded.zoektDoc, loaded.scipDoc.ContentHash)
+	snippets, omittedSnippets, err := fetchSnippetFiles(ctx, c, targets, loaded)
 	if err != nil {
 		return reply{}, err
 	}
 
-	return renderDefinitions(in.Symbol, groups, snippets, truncated, omittedSnippets, c.limits), nil
+	return renderDefinitions(defRenderInput{
+		symbol:             in.Symbol,
+		groups:             groups,
+		snippets:           snippets,
+		isTruncated:        truncated,
+		hasOmittedSnippets: omittedSnippets,
+		limits:             c.limits,
+	}), nil
 }
 
 func goToDefinitionFallback(ctx context.Context, c call, in goToDefinitionIn) (reply, error) {
@@ -117,7 +136,10 @@ func goToDefinitionFallback(ctx context.Context, c call, in goToDefinitionIn) (r
 		return reply{}, err
 	}
 	if len(hits.Files) == 0 {
-		msg := fmt.Sprintf("No definition found in accessible indexed repositories for %s (external or unindexed dependency).", echo(in.Symbol))
+		msg := fmt.Sprintf(
+			"No definition found in accessible indexed repositories for %s (external or unindexed dependency).",
+			echo(in.Symbol),
+		)
 		return reply{text: join(note, msg), facts: Facts{Truncated: hits.Partial}}, nil
 	}
 	out := renderHits(hits, c.limits, c.limits.MatchesPerFile)
@@ -126,7 +148,10 @@ func goToDefinitionFallback(ctx context.Context, c call, in goToDefinitionIn) (r
 }
 
 func renderNoDefinition(symbol string, groups []defGroup, l Limits) reply {
-	header := fmt.Sprintf("No definition found in accessible indexed repositories for %s (external or unindexed dependency).", echo(symbol))
+	header := fmt.Sprintf(
+		"No definition found in accessible indexed repositories for %s (external or unindexed dependency).",
+		echo(symbol),
+	)
 	var extDoc *scipstore.SymbolDoc
 	for _, g := range groups {
 		if g.externalDoc != nil {
@@ -157,32 +182,38 @@ func renderNoDefinition(symbol string, groups []defGroup, l Limits) reply {
 			}
 		}
 	}
-	return reply{text: join(header, body.b.String())}
+	return reply{
+		text:  join(header, body.b.String()),
+		facts: Facts{Truncated: body.full},
+	}
 }
 
-func renderDefinitions(
-	symbol string,
-	groups []defGroup,
-	snippets map[fileKey]snippetFile,
-	truncated, omittedSnippets bool,
-	l Limits,
-) reply {
-	body := newBudget(l)
-	var shownRepos []string
-	shownDefs := 0
-	multiGroup := len(groups) > 1
-	anyFallback := false
+type defRenderInput struct {
+	symbol             string
+	groups             []defGroup
+	snippets           map[fileKey]snippetFile
+	isTruncated        bool
+	hasOmittedSnippets bool
+	limits             Limits
+}
 
-	for _, g := range groups {
+func renderDefinitions(in defRenderInput) reply {
+	body := newBudget(in.limits)
+	var shownRepos []string
+	var shownDefs int
+	multiGroup := len(in.groups) > 1
+	var anyFallback bool
+
+	for _, g := range in.groups {
 		if len(g.defs) == 0 {
 			continue
 		}
-		if g.versionFallback {
+		if g.hasVersionFallback {
 			anyFallback = true
 		}
 		if multiGroup {
-			headerLine := "Symbol: " + cutLine(g.rawSymbol, l.LineBytes)
-			if g.versionFallback {
+			headerLine := "Symbol: " + cutLine(g.rawSymbol, in.limits.LineBytes)
+			if g.hasVersionFallback {
 				headerLine += " [version fallback]"
 			}
 			if !body.add(headerLine) {
@@ -190,7 +221,13 @@ func renderDefinitions(
 			}
 		}
 		for _, d := range g.defs {
-			block := formatDefinitionBlock(symbol, d, g.versionFallback && !multiGroup, snippets[fileKey{repo: d.Repo.Name, path: d.Path}], l)
+			block := formatDefinitionBlock(defBlockInput{
+				symbol:            in.symbol,
+				def:               d,
+				isVersionFallback: g.hasVersionFallback && !multiGroup,
+				snippet:           in.snippets[fileKey{repo: d.Repo.Name, path: d.Path}],
+				limits:            in.limits,
+			})
 			if !body.add(block...) {
 				break
 			}
@@ -203,16 +240,16 @@ func renderDefinitions(
 		}
 	}
 
-	header := fmt.Sprintf("%s for %s.", plural(shownDefs, "definition", "definitions"), echo(symbol))
+	header := fmt.Sprintf("%s for %s.", plural(shownDefs, "definition", "definitions"), echo(in.symbol))
 	var footer []string
 	if anyFallback {
 		footer = append(footer, "Note: exact package version was not indexed; resolved via version fallback.")
 	}
-	if truncated {
-		footer = append(footer, fmt.Sprintf("Showing at most %d definitions; more exist.", l.Definitions))
+	if in.isTruncated {
+		footer = append(footer, fmt.Sprintf("Showing at most %d definitions; more exist.", in.limits.Definitions))
 	}
-	if omittedSnippets {
-		footer = append(footer, fmt.Sprintf("Source snippets were omitted after %d unique files.", l.SnippetFiles))
+	if in.hasOmittedSnippets {
+		footer = append(footer, fmt.Sprintf("Source snippets were omitted after %d unique files.", in.limits.SnippetFiles))
 	}
 	if body.full {
 		footer = append(footer, "The output limit was reached.")
@@ -222,14 +259,23 @@ func renderDefinitions(
 		facts: Facts{
 			Results:   shownDefs,
 			Repos:     auditRepos(shownRepos),
-			Truncated: truncated || body.full,
+			Truncated: in.isTruncated || body.full,
 		},
 	}
 }
 
-func formatDefinitionBlock(symbol string, d scipstore.Definition, markFallback bool, sf snippetFile, l Limits) []string {
-	loc := fmt.Sprintf("%s %s:%d:%d", d.Repo.Name, d.Path, d.Range.StartLine+1, d.Range.StartCol+1)
-	if markFallback {
+type defBlockInput struct {
+	symbol            string
+	def               scipstore.Definition
+	isVersionFallback bool
+	snippet           snippetFile
+	limits            Limits
+}
+
+func formatDefinitionBlock(in defBlockInput) []string {
+	d := in.def
+	loc := fmt.Sprintf("%s %s:%d:%d", d.Repo.Name, d.Path, int(d.Range.StartLine)+1, int(d.Range.StartCol)+1)
+	if in.isVersionFallback {
 		if d.Version != "" {
 			loc += fmt.Sprintf(" [version fallback: %s]", d.Version)
 		} else {
@@ -238,34 +284,39 @@ func formatDefinitionBlock(symbol string, d scipstore.Definition, markFallback b
 	}
 
 	block := []string{loc}
-	token := expectedSymbolToken(symbol, d.Symbol)
-	showSnippet, driftNote := checkSnippetDrift(sf, d.Repo.CommitSHA, int(d.Range.StartLine), token)
+	token := expectedSymbolToken(in.symbol, d.Symbol)
+	showSnippet, driftNote := checkSnippetDrift(in.snippet, d.Repo.CommitSHA, int(d.Range.StartLine), token)
 	if driftNote != "" {
 		block = append(block, "("+driftNote+")")
 	}
 	if showSnippet {
-		startLine, endLine := defSnippetWindow(d, len(sf.lines))
+		startLine, endLine := defSnippetWindow(d, len(in.snippet.lines))
 		for n := startLine; n <= endLine; n++ {
 			mark := "-"
 			if n == int(d.Range.StartLine) {
 				mark = ":"
 			}
-			text := fmt.Sprintf("%d%s", n+1, mark)
-			if sf.lines[n] != "" {
-				text += " " + cutLine(sf.lines[n], l.LineBytes)
+			text := strconv.Itoa(n+1) + mark
+			if in.snippet.lines[n] != "" {
+				text += " " + cutLine(in.snippet.lines[n], in.limits.LineBytes)
 			}
 			block = append(block, text)
 		}
 	}
-	if d.Doc != nil && strings.TrimSpace(d.Doc.Signature) != "" && !showSnippet {
-		for line := range strings.SplitSeq(strings.TrimSpace(d.Doc.Signature), "\n") {
-			block = append(block, "signature: "+cutLine(line, l.LineBytes))
+	if !showSnippet && d.Doc != nil {
+		if sig := strings.TrimSpace(d.Doc.Signature); sig != "" {
+			for line := range strings.SplitSeq(sig, "\n") {
+				block = append(block, "signature: "+cutLine(line, in.limits.LineBytes))
+			}
 		}
 	}
 	return block
 }
 
 func defSnippetWindow(d scipstore.Definition, totalLines int) (start, end int) {
+	if totalLines <= 0 {
+		return 0, -1
+	}
 	defLine := int(d.Range.StartLine)
 	if d.EnclosingStart >= 0 && d.EnclosingEnd >= d.EnclosingStart {
 		start = max(int(d.EnclosingStart), 0)

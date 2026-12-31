@@ -107,8 +107,7 @@ func New(ctx context.Context, cfg *config.Config, zoekt grpc.ClientConnInterface
 		SCIP:    s.scip,
 	})
 	if err != nil {
-		_ = s.Close()
-		return nil, err
+		return nil, errors.Join(err, s.Close())
 	}
 	return s, nil
 }
@@ -224,8 +223,8 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 // Run serves until ctx ends. With repositories.github or scip, it runs their
 // background refresh loops for as long, and returns only after they stop and
 // any SCIP store is closed.
-func (s *Server) Run(ctx context.Context) error {
-	defer func() { _ = s.Close() }()
+func (s *Server) Run(ctx context.Context) (retErr error) {
+	defer func() { retErr = errors.Join(retErr, s.Close()) }()
 	var bg sync.WaitGroup
 	defer bg.Wait()
 	ctx, stopBG := context.WithCancel(ctx)

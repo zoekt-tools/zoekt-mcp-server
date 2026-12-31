@@ -1,8 +1,10 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/zoekt-tools/zoekt-mcp-server/internal/index"
@@ -39,33 +41,37 @@ func findReferences(ctx context.Context, c call, in findReferencesIn) (reply, er
 		return reply{}, err
 	}
 
-	limit := defaultReferences
-	if in.Limit > 0 {
-		limit = in.Limit
-	}
-	limit = min(limit, c.limits.References)
+	limit := min(cmp.Or(in.Limit, defaultReferences), c.limits.References)
 
 	loaded, err := fetchSourceAndSCIP(ctx, c, in.Repo, path)
 	if err != nil {
 		return reply{}, err
 	}
-	if loaded.fallback {
+	if loaded.isFallback {
 		return findReferencesFallback(ctx, c, in, limit)
 	}
 
-	matched := resolveSymbolsInDocument(loaded.scipDoc, loaded.zoektDoc, in.Symbol)
+	matched := resolveSymbolsInDocument(&loaded, in.Symbol)
 	if len(matched) == 0 {
-		return reply{text: fmt.Sprintf("No symbol %q found in %s:%s.", echo(in.Symbol), echo(in.Repo), echo(path))}, nil
+		return reply{
+			text: fmt.Sprintf("No symbol %q found in %s:%s.", echo(in.Symbol), echo(in.Repo), echo(path)),
+		}, nil
 	}
 
-	var groups []refGroup
-	totalRefs := 0
-	truncated := false
+	groups := make([]refGroup, 0, len(matched))
+	var totalRefs int
+	var truncated bool
 	for _, rawSym := range matched {
 		remaining := limit - totalRefs
 		if remaining <= 0 {
+			if truncated {
+				break
+			}
 			res, err := c.scip.References(ctx, in.Repo, path, rawSym, 1)
 			if err != nil {
+				if isSCIPFallbackErr(err) {
+					return findReferencesFallback(ctx, c, in, limit)
+				}
 				return reply{}, err
 			}
 			if len(res.References) > 0 {
@@ -76,6 +82,9 @@ func findReferences(ctx context.Context, c call, in findReferencesIn) (reply, er
 		}
 		res, err := c.scip.References(ctx, in.Repo, path, rawSym, remaining)
 		if err != nil {
+			if isSCIPFallbackErr(err) {
+				return findReferencesFallback(ctx, c, in, limit)
+			}
 			return reply{}, err
 		}
 		if res.Truncated {
@@ -92,7 +101,7 @@ func findReferences(ctx context.Context, c call, in findReferencesIn) (reply, er
 		return reply{text: fmt.Sprintf("No references found for %s.", echo(in.Symbol))}, nil
 	}
 
-	var targets []snippetTarget
+	targets := make([]snippetTarget, 0, totalRefs)
 	for _, g := range groups {
 		for _, r := range g.refs {
 			targets = append(targets, snippetTarget{
@@ -102,12 +111,20 @@ func findReferences(ctx context.Context, c call, in findReferencesIn) (reply, er
 			})
 		}
 	}
-	snippets, omittedSnippets, err := fetchSnippetFiles(ctx, c, targets, loaded.zoektDoc, loaded.scipDoc.ContentHash)
+	snippets, omittedSnippets, err := fetchSnippetFiles(ctx, c, targets, loaded)
 	if err != nil {
 		return reply{}, err
 	}
 
-	return renderReferences(in.Symbol, groups, snippets, limit, truncated, omittedSnippets, c.limits), nil
+	return renderReferences(refRenderInput{
+		symbol:             in.Symbol,
+		groups:             groups,
+		snippets:           snippets,
+		limit:              limit,
+		isTruncated:        truncated,
+		hasOmittedSnippets: omittedSnippets,
+		limits:             c.limits,
+	}), nil
 }
 
 func findReferencesFallback(ctx context.Context, c call, in findReferencesIn, limit int) (reply, error) {
@@ -131,25 +148,28 @@ func findReferencesFallback(ctx context.Context, c call, in findReferencesIn, li
 	return out, nil
 }
 
-func renderReferences(
-	symbol string,
-	groups []refGroup,
-	snippets map[fileKey]snippetFile,
-	limit int,
-	truncated, omittedSnippets bool,
-	l Limits,
-) reply {
-	body := newBudget(l)
-	var shownRepos []string
-	shownRefs := 0
-	multiGroup := len(groups) > 1
+type refRenderInput struct {
+	symbol             string
+	groups             []refGroup
+	snippets           map[fileKey]snippetFile
+	limit              int
+	isTruncated        bool
+	hasOmittedSnippets bool
+	limits             Limits
+}
 
-	for _, g := range groups {
+func renderReferences(in refRenderInput) reply {
+	body := newBudget(in.limits)
+	var shownRepos []string
+	var shownRefs int
+	multiGroup := len(in.groups) > 1
+
+	for _, g := range in.groups {
 		if len(g.refs) == 0 {
 			continue
 		}
 		if multiGroup {
-			if !body.add("Symbol: " + cutLine(g.rawSymbol, l.LineBytes)) {
+			if !body.add("Symbol: " + cutLine(g.rawSymbol, in.limits.LineBytes)) {
 				break
 			}
 		}
@@ -157,14 +177,15 @@ func renderReferences(
 		var curFile fileKey
 		for _, r := range g.refs {
 			fk := fileKey{repo: r.Repo.Name, path: r.Path}
-			var linesToAdd []string
+			var linesBuf [3]string
+			linesToAdd := linesBuf[:0]
 			if fk != curFile {
 				if curFile.repo != "" {
 					linesToAdd = append(linesToAdd, "")
 				}
 				linesToAdd = append(linesToAdd, r.Repo.Name+" "+r.Path)
 			}
-			linesToAdd = append(linesToAdd, formatReferenceLine(symbol, r, snippets[fk], l))
+			linesToAdd = append(linesToAdd, formatReferenceLine(in.symbol, r, in.snippets[fk], in.limits))
 			if !body.add(linesToAdd...) {
 				break
 			}
@@ -180,13 +201,16 @@ func renderReferences(
 		}
 	}
 
-	header := fmt.Sprintf("%s for %s.", plural(shownRefs, "reference", "references"), echo(symbol))
+	header := fmt.Sprintf("%s for %s.", plural(shownRefs, "reference", "references"), echo(in.symbol))
 	var footer []string
-	if truncated {
-		footer = append(footer, fmt.Sprintf("Showing at most %d references; more exist. Raise limit (up to %d) to see more.", limit, l.References))
+	if in.isTruncated {
+		footer = append(footer, fmt.Sprintf(
+			"Showing at most %d references; more exist. Raise limit (up to %d) to see more.",
+			in.limit, in.limits.References,
+		))
 	}
-	if omittedSnippets {
-		footer = append(footer, fmt.Sprintf("Source snippets were omitted after %d unique files.", l.SnippetFiles))
+	if in.hasOmittedSnippets {
+		footer = append(footer, fmt.Sprintf("Source snippets were omitted after %d unique files.", in.limits.SnippetFiles))
 	}
 	if body.full {
 		footer = append(footer, "The output limit was reached.")
@@ -196,7 +220,7 @@ func renderReferences(
 		facts: Facts{
 			Results:   shownRefs,
 			Repos:     auditRepos(shownRepos),
-			Truncated: truncated || body.full,
+			Truncated: in.isTruncated || body.full,
 		},
 	}
 }
@@ -205,10 +229,12 @@ func formatReferenceLine(symbol string, r scipstore.Reference, sf snippetFile, l
 	token := expectedSymbolToken(symbol, r.Symbol)
 	showSnippet, driftNote := checkSnippetDrift(sf, r.Repo.CommitSHA, int(r.Range.StartLine), token)
 
+	lineNum := int(r.Range.StartLine) + 1
+	colNum := int(r.Range.StartCol) + 1
 	var line string
 	switch {
 	case showSnippet:
-		line = fmt.Sprintf("%d:", r.Range.StartLine+1)
+		line = strconv.Itoa(lineNum) + ":"
 		if text := sf.lines[r.Range.StartLine]; text != "" {
 			line += " " + cutLine(text, l.LineBytes)
 		}
@@ -216,9 +242,9 @@ func formatReferenceLine(symbol string, r scipstore.Reference, sf snippetFile, l
 			line += "  (" + driftNote + ")"
 		}
 	case driftNote != "":
-		line = fmt.Sprintf("%d:%d (%s)", r.Range.StartLine+1, r.Range.StartCol+1, driftNote)
+		line = fmt.Sprintf("%d:%d (%s)", lineNum, colNum, driftNote)
 	default:
-		line = fmt.Sprintf("%d:%d", r.Range.StartLine+1, r.Range.StartCol+1)
+		line = strconv.Itoa(lineNum) + ":" + strconv.Itoa(colNum)
 	}
 	if !r.ExactVersion && r.Version != "" {
 		line += " [" + r.Version + "]"

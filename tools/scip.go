@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -75,10 +76,26 @@ func (s *SCIP) Close() error {
 	return s.s.Close()
 }
 
+func isSCIPFallbackErr(err error) bool {
+	return errors.Is(err, scipstore.ErrNotFound) ||
+		errors.Is(err, scipstore.ErrUnavailable) ||
+		errors.Is(err, scipstore.ErrOutOfScope)
+}
+
+func commitsCompatible(a, b string) bool {
+	return a == "" || b == "" || strings.EqualFold(a, b)
+}
+
+func commitsEqual(a, b string) bool {
+	return a != "" && b != "" && strings.EqualFold(a, b)
+}
+
 type sourceAndSCIP struct {
-	zoektDoc index.Doc
-	scipDoc  *scipstore.Document
-	fallback bool
+	zoektDoc   index.Doc
+	scipDoc    *scipstore.Document
+	lines      []string
+	zoektHash  uint64
+	isFallback bool
 }
 
 func fetchSourceAndSCIP(ctx context.Context, c call, repo, path string) (sourceAndSCIP, error) {
@@ -101,13 +118,16 @@ func fetchSourceAndSCIP(ctx context.Context, c call, repo, path string) (sourceA
 	wg.Wait()
 
 	if errors.Is(zoektErr, index.ErrNotFound) {
-		return sourceAndSCIP{}, fixable("no file %s in %s at HEAD; list_files shows the paths and list_repos the repository names", path, repo)
+		return sourceAndSCIP{}, fixable(
+			"no file %s in %s at HEAD; list_files shows the paths and list_repos the repository names",
+			echo(path), echo(repo),
+		)
 	}
 	if zoektErr != nil {
 		return sourceAndSCIP{}, zoektErr
 	}
-	if c.scip == nil || errors.Is(scipErr, scipstore.ErrNotFound) || errors.Is(scipErr, scipstore.ErrUnavailable) || errors.Is(scipErr, scipstore.ErrOutOfScope) {
-		return sourceAndSCIP{zoektDoc: zoektDoc, fallback: true}, nil
+	if c.scip == nil || isSCIPFallbackErr(scipErr) {
+		return sourceAndSCIP{zoektDoc: zoektDoc, isFallback: true}, nil
 	}
 	if scipErr != nil {
 		return sourceAndSCIP{}, scipErr
@@ -115,13 +135,15 @@ func fetchSourceAndSCIP(ctx context.Context, c call, repo, path string) (sourceA
 	return sourceAndSCIP{zoektDoc: zoektDoc, scipDoc: scipDoc}, nil
 }
 
-func resolveSymbolsInDocument(scipDoc *scipstore.Document, zoektDoc index.Doc, symbol string) []string {
-	lines := splitLines(zoektDoc.Content)
-	zoektHash := scipstore.ContentHash(zoektDoc.Content)
-	sameHash := scipDoc.ContentHash != 0 && scipDoc.ContentHash == zoektHash
-	sameUnhashed := scipDoc.ContentHash == 0 && (scipDoc.Repo.CommitSHA == "" || zoektDoc.Version == "" || strings.EqualFold(scipDoc.Repo.CommitSHA, zoektDoc.Version))
+func resolveSymbolsInDocument(loaded *sourceAndSCIP, symbol string) []string {
+	scipDoc := loaded.scipDoc
+	loaded.zoektHash = scipstore.ContentHash(loaded.zoektDoc.Content)
+	sameHash := scipDoc.ContentHash != 0 && scipDoc.ContentHash == loaded.zoektHash
+	sameUnhashed := scipDoc.ContentHash == 0 && commitsCompatible(scipDoc.Repo.CommitSHA, loaded.zoektDoc.Version)
 	canSlice := sameHash || sameUnhashed
-	enc := scipDoc.Proto.GetPositionEncoding()
+	if canSlice {
+		loaded.lines = splitLines(loaded.zoektDoc.Content)
+	}
 
 	displayNames := make(map[string]string, len(scipDoc.Proto.GetSymbols()))
 	for _, si := range scipDoc.Proto.GetSymbols() {
@@ -130,32 +152,43 @@ func resolveSymbolsInDocument(scipDoc *scipstore.Document, zoektDoc index.Doc, s
 		}
 	}
 
-	seen := make(map[string]bool)
+	matcher := docSymbolMatcher{
+		lines:        loaded.lines,
+		enc:          scipDoc.Proto.GetPositionEncoding(),
+		canSlice:     canSlice,
+		displayNames: displayNames,
+	}
+
+	seen := make(map[string]struct{})
 	var matched []string
 	for _, occ := range scipDoc.Proto.GetOccurrences() {
 		rawSym := occ.GetSymbol()
-		if rawSym == "" || seen[rawSym] {
+		if _, dup := seen[rawSym]; rawSym == "" || dup {
 			continue
 		}
-		if matchesOccurrence(occ, rawSym, symbol, lines, enc, canSlice, displayNames) {
-			seen[rawSym] = true
+		if matcher.matches(occ, rawSym, symbol) {
+			seen[rawSym] = struct{}{}
 			matched = append(matched, rawSym)
 		}
 	}
 	return matched
 }
 
-func matchesOccurrence(
-	occ *scippb.Occurrence,
-	rawSym, target string,
-	lines []string,
-	enc scippb.PositionEncoding,
-	canSlice bool,
-	displayNames map[string]string,
-) bool {
-	if canSlice {
-		if r, ok := occ.SourceRange(); ok && r.Start.Line == r.End.Line && r.Start.Line >= 0 && int(r.Start.Line) < len(lines) {
-			if sliced, ok := sliceLineRange(lines[r.Start.Line], r.Start.Character, r.End.Character, enc); ok && sliced == target {
+type docSymbolMatcher struct {
+	lines        []string
+	enc          scippb.PositionEncoding
+	canSlice     bool
+	displayNames map[string]string
+}
+
+func (m *docSymbolMatcher) matches(occ *scippb.Occurrence, rawSym, target string) bool {
+	if m.canSlice {
+		if r, ok := occ.SourceRange(); ok &&
+			r.Start.Line == r.End.Line &&
+			r.Start.Line >= 0 &&
+			int(r.Start.Line) < len(m.lines) {
+			sliced, ok := sliceLineRange(m.lines[r.Start.Line], r.Start.Character, r.End.Character, m.enc)
+			if ok && sliced == target {
 				return true
 			}
 		}
@@ -163,7 +196,7 @@ func matchesOccurrence(
 	if !scippb.IsLocalSymbol(rawSym) && scipDescriptorName(rawSym) == target {
 		return true
 	}
-	if name, ok := displayNames[rawSym]; ok && name == target {
+	if name, ok := m.displayNames[rawSym]; ok && name == target {
 		return true
 	}
 	return false
@@ -175,63 +208,45 @@ func sliceLineRange(line string, startCol, endCol int32, enc scippb.PositionEnco
 	}
 	switch enc {
 	case scippb.PositionEncoding_UTF16CodeUnitOffsetFromLineStart:
-		startByte, endByte := -1, -1
-		var u16 int32
-		for i, r := range line {
-			if u16 == startCol {
-				startByte = i
-			}
-			if u16 == endCol {
-				endByte = i
-				break
-			}
+		return sliceByCodeUnits(line, startCol, endCol, func(r rune) int32 {
 			if r > 0xFFFF {
-				u16 += 2
-			} else {
-				u16++
+				return 2
 			}
-		}
-		if startByte < 0 && u16 == startCol {
-			startByte = len(line)
-		}
-		if endByte < 0 && u16 == endCol {
-			endByte = len(line)
-		}
-		if startByte < 0 || endByte < startByte {
-			return "", false
-		}
-		return line[startByte:endByte], true
-
+			return 1
+		})
 	case scippb.PositionEncoding_UTF32CodeUnitOffsetFromLineStart:
-		startByte, endByte := -1, -1
-		var u32 int32
-		for i := range line {
-			if u32 == startCol {
-				startByte = i
-			}
-			if u32 == endCol {
-				endByte = i
-				break
-			}
-			u32++
-		}
-		if startByte < 0 && u32 == startCol {
-			startByte = len(line)
-		}
-		if endByte < 0 && u32 == endCol {
-			endByte = len(line)
-		}
-		if startByte < 0 || endByte < startByte {
-			return "", false
-		}
-		return line[startByte:endByte], true
-
+		return sliceByCodeUnits(line, startCol, endCol, func(rune) int32 { return 1 })
 	default:
 		if int(endCol) > len(line) {
 			return "", false
 		}
 		return line[startCol:endCol], true
 	}
+}
+
+func sliceByCodeUnits(line string, startCol, endCol int32, width func(rune) int32) (string, bool) {
+	startByte, endByte := -1, -1
+	var units int32
+	for i, r := range line {
+		if units == startCol {
+			startByte = i
+		}
+		if units == endCol {
+			endByte = i
+			break
+		}
+		units += width(r)
+	}
+	if startByte < 0 && units == startCol {
+		startByte = len(line)
+	}
+	if endByte < 0 && units == endCol {
+		endByte = len(line)
+	}
+	if startByte < 0 || endByte < startByte {
+		return "", false
+	}
+	return line[startByte:endByte], true
 }
 
 func scipDescriptorName(rawSym string) string {
@@ -243,10 +258,7 @@ func scipDescriptorName(rawSym string) string {
 }
 
 func expectedSymbolToken(querySymbol, rawSym string) string {
-	if name := scipDescriptorName(rawSym); name != "" {
-		return name
-	}
-	return querySymbol
+	return cmp.Or(scipDescriptorName(rawSym), querySymbol)
 }
 
 func lineHasSymbolToken(line, token string) bool {
@@ -298,13 +310,20 @@ type snippetTarget struct {
 	scipCommit string
 }
 
+type snippetState uint8
+
+const (
+	snippetOmitted snippetState = iota
+	snippetNotFound
+	snippetFetched
+)
+
 type snippetFile struct {
-	doc       index.Doc
+	version   string
 	lines     []string
 	zoektHash uint64
 	scipHash  uint64
-	fetched   bool
-	notFound  bool
+	state     snippetState
 }
 
 const maxConcurrentSnippetFetches = 8
@@ -313,30 +332,43 @@ func fetchSnippetFiles(
 	ctx context.Context,
 	c call,
 	targets []snippetTarget,
-	preload index.Doc,
-	preloadSCIPHash uint64,
+	loaded sourceAndSCIP,
 ) (map[fileKey]snippetFile, bool, error) {
-	out := make(map[fileKey]snippetFile, min(len(targets)+1, c.limits.SnippetFiles+1))
-	preloadKey := fileKey{repo: preload.Repo, path: preload.Path}
-	if preload.Repo != "" && preload.Path != "" {
-		out[preloadKey] = snippetFile{
-			doc:       preload,
-			lines:     splitLines(preload.Content),
-			zoektHash: scipstore.ContentHash(preload.Content),
-			scipHash:  preloadSCIPHash,
-			fetched:   true,
+	capHint := min(len(targets)+1, c.limits.SnippetFiles+1)
+	out := make(map[fileKey]snippetFile, capHint)
+	seen := make(map[fileKey]struct{}, capHint)
+	if loaded.zoektDoc.Repo != "" && loaded.zoektDoc.Path != "" {
+		preloadKey := fileKey{repo: loaded.zoektDoc.Repo, path: loaded.zoektDoc.Path}
+		lines := loaded.lines
+		if lines == nil {
+			lines = splitLines(loaded.zoektDoc.Content)
 		}
+		zoektHash := loaded.zoektHash
+		if zoektHash == 0 {
+			zoektHash = scipstore.ContentHash(loaded.zoektDoc.Content)
+		}
+		var scipHash uint64
+		if loaded.scipDoc != nil {
+			scipHash = loaded.scipDoc.ContentHash
+		}
+		out[preloadKey] = snippetFile{
+			version:   loaded.zoektDoc.Version,
+			lines:     lines,
+			zoektHash: zoektHash,
+			scipHash:  scipHash,
+			state:     snippetFetched,
+		}
+		seen[preloadKey] = struct{}{}
 	}
 
-	seen := map[fileKey]bool{preloadKey: true}
-	var toFetch []snippetTarget
-	omitted := false
+	toFetch := make([]snippetTarget, 0, min(len(targets), c.limits.SnippetFiles))
+	var omitted bool
 	for _, t := range targets {
 		k := fileKey{repo: t.repo, path: t.path}
-		if seen[k] {
+		if _, dup := seen[k]; dup {
 			continue
 		}
-		seen[k] = true
+		seen[k] = struct{}{}
 		if len(toFetch) >= c.limits.SnippetFiles {
 			omitted = true
 			continue
@@ -347,55 +379,62 @@ func fetchSnippetFiles(
 		return out, omitted, nil
 	}
 
-	var mu sync.Mutex
+	results := make([]snippetFile, len(toFetch))
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(maxConcurrentSnippetFetches)
-	for _, t := range toFetch {
+	for i, t := range toFetch {
 		g.Go(func() error {
 			doc, err := c.index.Read(gctx, t.repo, t.path)
 			if errors.Is(err, index.ErrNotFound) {
-				mu.Lock()
-				out[fileKey{repo: t.repo, path: t.path}] = snippetFile{notFound: true}
-				mu.Unlock()
+				results[i] = snippetFile{state: snippetNotFound}
 				return nil
 			}
 			if err != nil {
 				return err
 			}
 			sf := snippetFile{
-				doc:       doc,
+				version:   doc.Version,
 				lines:     splitLines(doc.Content),
 				zoektHash: scipstore.ContentHash(doc.Content),
-				fetched:   true,
+				state:     snippetFetched,
 			}
-			if c.scip != nil && (t.scipCommit == "" || doc.Version == "" || !strings.EqualFold(t.scipCommit, doc.Version)) {
-				if sdoc, serr := c.scip.Document(gctx, t.repo, t.path); serr == nil {
+			if c.scip != nil && !commitsEqual(t.scipCommit, doc.Version) {
+				sdoc, serr := c.scip.Document(gctx, t.repo, t.path)
+				switch {
+				case serr == nil:
 					sf.scipHash = sdoc.ContentHash
+				case !isSCIPFallbackErr(serr):
+					return serr
 				}
 			}
-			mu.Lock()
-			out[fileKey{repo: t.repo, path: t.path}] = sf
-			mu.Unlock()
+			results[i] = sf
 			return nil
 		})
 	}
 	if err := g.Wait(); err != nil {
 		return nil, false, err
 	}
+	for i, t := range toFetch {
+		out[fileKey{repo: t.repo, path: t.path}] = results[i]
+	}
 	return out, omitted, nil
 }
 
 func checkSnippetDrift(sf snippetFile, scipCommit string, lineIdx int, expectedToken string) (show bool, note string) {
-	if !sf.fetched {
-		if sf.notFound {
-			return false, fmt.Sprintf("file not found in Zoekt HEAD; SCIP index at %s; source snippet omitted", commitLabel(scipCommit))
-		}
+	switch sf.state {
+	case snippetOmitted:
 		return false, ""
+	case snippetNotFound:
+		return false, fmt.Sprintf(
+			"file not found in Zoekt HEAD; SCIP index at %s; source snippet omitted",
+			commitLabel(scipCommit),
+		)
+	case snippetFetched:
 	}
 	inBounds := lineIdx >= 0 && lineIdx < len(sf.lines)
 	hashMismatch := sf.scipHash != 0 && sf.scipHash != sf.zoektHash
 	sameHash := sf.scipHash != 0 && sf.scipHash == sf.zoektHash
-	sameCommit := scipCommit != "" && sf.doc.Version != "" && strings.EqualFold(scipCommit, sf.doc.Version)
+	sameCommit := commitsEqual(scipCommit, sf.version)
 	verified := !hashMismatch && (sameHash || sameCommit)
 
 	if verified {
@@ -406,24 +445,25 @@ func checkSnippetDrift(sf snippetFile, scipCommit string, lineIdx int, expectedT
 	}
 
 	if !inBounds || !lineHasSymbolToken(sf.lines[lineIdx], expectedToken) {
-		return false, fmt.Sprintf("file changed since SCIP index at %s; source snippet omitted", commitLabel(scipCommit))
+		return false, fmt.Sprintf(
+			"file changed since SCIP index at %s; source snippet omitted",
+			commitLabel(scipCommit),
+		)
 	}
-	if hashMismatch || (scipCommit != "" && sf.doc.Version != "" && !sameCommit) {
-		return true, fmt.Sprintf("SCIP index at %s, Zoekt HEAD at %s", commitLabel(scipCommit), commitLabel(sf.doc.Version))
+	if hashMismatch || !commitsCompatible(scipCommit, sf.version) {
+		return true, fmt.Sprintf("SCIP index at %s, Zoekt HEAD at %s", commitLabel(scipCommit), commitLabel(sf.version))
 	}
 	return true, ""
 }
 
 func commitLabel(sha string) string {
-	if sha == "" {
-		return "unknown"
-	}
-	return shortCommit(sha)
+	return cmp.Or(shortCommit(sha), "unknown")
 }
 
+var keywordLiteralReplacer = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+
 func quoteKeywordLiteral(s string) string {
-	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
-	return `"` + r.Replace(s) + `"`
+	return `"` + keywordLiteralReplacer.Replace(s) + `"`
 }
 
 func ctagsFallbackNote(repo string) string {
