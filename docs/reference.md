@@ -13,7 +13,7 @@ The server exposes a subset of the Sourcegraph MCP tools. All tools use the inde
 | `list_files` | `repo` (required), `path`, `revision`, `recursive` | Directories and files under `path`, or all files below it with `recursive: true`. |
 | `list_repos` | `query` (required), `limit` | Repository names, indexed commits, branch metadata, file counts, index times, and SCIP status when `scip` is configured. |
 | `go_to_definition` | `repo`, `path`, `symbol` (required), `revision` | Symbol definitions and SCIP implementations across accessible indexed repositories when `scip` is configured, with Zoekt ctags fallback for repositories without a SCIP index. |
-| `find_references` | `repo`, `path`, `symbol` (required), `revision`, `limit` | Direct and 1-hop SCIP-related symbol references (such as interface and implementation callers) across accessible indexed repositories when `scip` is configured, with Zoekt fallback for repositories without a SCIP index. |
+| `find_references` | `repo`, `path`, `symbol` (required), `revision`, `limit` | Direct and 1-hop SCIP-related symbol references (when the indexer emits `is_reference`) across accessible indexed repositories when `scip` is configured, with Zoekt fallback for repositories without a SCIP index. |
 
 `go_to_definition` and `find_references` are registered only when `scip` is configured. They accept the Sourcegraph MCP fields only (`additionalProperties: false`).
 
