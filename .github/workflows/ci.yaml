@@ -96,14 +96,10 @@ jobs:
       - name: Build
         run: go build ./...
 
-      - uses: ko-build/setup-ko@v0.10
-        with:
-          version: v0.19.1
-        env:
-          KO_DOCKER_REPO: ghcr.io/zoekt-tools/zoekt-mcp-server
-
       - name: Build container image
-        run: ko build --push=false --platform=linux/amd64,linux/arm64 ./cmd/zoekt-mcp-server
+        run: >-
+          go tool -modfile=internal/tools/go.mod ko build --push=false
+          --platform=linux/amd64,linux/arm64 ./cmd/zoekt-mcp-server
 
   update-release-draft:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

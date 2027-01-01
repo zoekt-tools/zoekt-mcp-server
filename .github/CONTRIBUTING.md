@@ -20,11 +20,11 @@ test/e2e/local.sh
 
 The E2E tests need Git, curl, and a running Docker daemon. They test the server over stdio and HTTP against Zoekt with temporary repositories.
 
-[CI](workflows/ci.yaml) also runs govulncheck and builds container images. To test the container build locally, install [ko](https://ko.build), then run this command.
+[CI](workflows/ci.yaml) also runs govulncheck and builds container images. To test the container build locally, run [ko](https://ko.build) at the version in [internal/tools/go.mod](../internal/tools/go.mod).
 
 ```sh
-KO_DOCKER_REPO=ghcr.io/zoekt-tools/zoekt-mcp-server \
-  ko build --push=false --platform=linux/amd64,linux/arm64 ./cmd/zoekt-mcp-server
+go tool -modfile=internal/tools/go.mod ko build --push=false \
+  --platform=linux/amd64,linux/arm64 ./cmd/zoekt-mcp-server
 ```
 
 ## Tool schemas
